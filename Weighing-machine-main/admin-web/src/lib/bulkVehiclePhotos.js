@@ -31,8 +31,12 @@ export function parseVehiclePhotoName(filename) {
   };
 }
 
+export function tripPhotoKey(trip, pass, slot) {
+  return String(trip?.[`${pass}_photo_${slot}`] || '').trim();
+}
+
 export function tripPhotoFilled(trip, pass, slot) {
-  return Boolean(trip?.[`${pass}_photo_${slot}`]);
+  return Boolean(tripPhotoKey(trip, pass, slot));
 }
 
 export function tripPhotoUrl(trip, pass, slot) {
@@ -70,8 +74,9 @@ function normalizeSlots(slots) {
 
 export function defaultPhotoMapping() {
   return {
+    // AC1 fills AC1+AC2 (same image); AC2 fills AC3. Same pattern for DC.
     arrival: { 1: [1, 2], 2: [3], 3: [3] },
-    departure: { 1: [1], 2: [2], 3: [3] },
+    departure: { 1: [1, 2], 2: [3], 3: [3] },
   };
 }
 
@@ -155,6 +160,50 @@ export function expandMappedAssignments(assignments, photoMapping = {}) {
   return [...list.filter((item) => !item.ready), ...mapped];
 }
 
+/**
+ * Re-apply slot mapping onto trips that already have source photos attached.
+ * Destination keys are copied from source S3 keys; a direct source for a slot
+ * wins when multiple sources map into it. Unchanged slots are omitted.
+ */
+export function planMappedPhotoSync(trips, photoMapping = {}) {
+  const plans = [];
+  for (const trip of trips || []) {
+    const photoS3Keys = [];
+    for (const pass of ['arrival', 'departure']) {
+      if (isOpenTicket(trip.ticket_status) && pass === 'departure') continue;
+      const candidates = new Map();
+      for (const source of SLOT_NUMS) {
+        const key = tripPhotoKey(trip, pass, source);
+        if (!key) continue;
+        for (const destination of destinationSlotsFor(pass, source, photoMapping)) {
+          const bucket = candidates.get(destination) || [];
+          bucket.push({ source, key });
+          candidates.set(destination, bucket);
+        }
+      }
+      for (const [destination, bucket] of candidates.entries()) {
+        bucket.sort(
+          (a, b) =>
+            Number(b.source === destination) - Number(a.source === destination) ||
+            a.source - b.source,
+        );
+        const winner = bucket[0];
+        if (tripPhotoKey(trip, pass, destination) === winner.key) continue;
+        photoS3Keys.push({
+          pass,
+          slot: destination,
+          key: winner.key,
+          copiedFrom: winner.source === destination ? '' : slotCode(pass, winner.source),
+        });
+      }
+    }
+    if (photoS3Keys.length) {
+      plans.push({ trip, photoS3Keys });
+    }
+  }
+  return plans;
+}
+
 function tripTime(trip) {
   const t = new Date(trip?.timestamp_in || trip?.created_at || 0).getTime();
   return Number.isFinite(t) ? t : 0;
@@ -197,68 +246,90 @@ export function buildPhotoAssignments(files, trips, overrides = {}) {
       };
     }
 
-    const overrideId = overrides[file.id];
-    const picked = pickTrip(parsed, trips);
-    const trip =
-      (overrideId && (trips || []).find((row) => String(row.id) === String(overrideId))) ||
-      picked.trip;
-
-    if (!trip) {
+    const overrideId = String(overrides[file.id] || '');
+    const allMatches = tripsMatchingLast4(trips, parsed.last4);
+    const selectedMatches = overrideId
+      ? allMatches.filter((row) => String(row.id) === overrideId)
+      : allMatches;
+    if (!allMatches.length || !selectedMatches.length) {
       return {
         fileId: file.id,
         name: file.name,
         parsed,
         trip: null,
-        matches: picked.matches,
+        targets: [],
+        matches: allMatches,
         ready: false,
         replace: false,
         error: `No remote trip with a vehicle ending ${parsed.last4}`,
       };
     }
-
-    if (isOpenTicket(trip.ticket_status) && parsed.pass === 'departure') {
+    const openOnly =
+      parsed.pass === 'departure' &&
+      selectedMatches.every((trip) => isOpenTicket(trip.ticket_status));
+    if (openOnly) {
       return {
         fileId: file.id,
         name: file.name,
         directSlot: Boolean(file.directSlot),
         parsed,
-        trip,
-        matches: picked.matches,
+        trip: selectedMatches[0] || null,
+        targets: [],
+        matches: selectedMatches,
         ready: false,
         replace: false,
-        error: `${trip.slip_number} is an open ticket — only arrival (ac) photos`,
+        error: `${selectedMatches[0]?.slip_number || 'Selected trip'} is an open ticket — only arrival (ac) photos`,
       };
     }
-
-    const slotKey = `${trip.id}:${parsed.pass}:${parsed.slot}`;
-    if (used.has(slotKey)) {
+    const targets = [];
+    let duplicateCount = 0;
+    for (const trip of selectedMatches) {
+      if (isOpenTicket(trip.ticket_status) && parsed.pass === 'departure') continue;
+      const slotKey = `${trip.id}:${parsed.pass}:${parsed.slot}`;
+      if (used.has(slotKey)) {
+        duplicateCount += 1;
+        continue;
+      }
+      used.set(slotKey, file.name);
+      targets.push({
+        trip,
+        replace: tripPhotoFilled(trip, parsed.pass, parsed.slot),
+      });
+    }
+    if (!targets.length) {
       return {
         fileId: file.id,
         name: file.name,
         parsed,
-        trip,
-        matches: picked.matches,
+        trip: selectedMatches[0] || null,
+        targets: [],
+        matches: selectedMatches,
         ready: false,
         replace: false,
-        error: `Duplicate ${parsed.code.toUpperCase()} for ${trip.slip_number} (already using ${used.get(slotKey)})`,
+        error: `No eligible trips left for ${parsed.code.toUpperCase()} (already assigned or open tickets)`,
       };
     }
-    used.set(slotKey, file.name);
-
-    const replace = tripPhotoFilled(trip, parsed.pass, parsed.slot);
+    const replace = targets.some((target) => target.replace);
+    const selectedCount = selectedMatches.filter(
+      (trip) => !(isOpenTicket(trip.ticket_status) && parsed.pass === 'departure'),
+    ).length;
+    const skippedCount = Math.max(0, selectedCount - targets.length);
+    const warnings = [];
+    if (targets.length > 1) warnings.push(`Applies to ${targets.length} trips`);
+    if (skippedCount > 0 || duplicateCount > 0) {
+      warnings.push(`Skipped ${Math.max(skippedCount, duplicateCount)} duplicate/open target(s)`);
+    }
     return {
       fileId: file.id,
       name: file.name,
       directSlot: Boolean(file.directSlot),
       parsed,
-      trip,
-      matches: picked.matches,
-      ready: true,
+      trip: targets[0].trip,
+      targets,
+      matches: allMatches,
+      ready: targets.length > 0,
       replace,
-      warning:
-        picked.reason === 'ambiguous' && !overrideId
-          ? `Vehicle ending ${parsed.last4} is on ${picked.matches.map((m) => m.slip_number).join(', ')} — assigned to ${trip.slip_number}`
-          : '',
+      warning: warnings.join(' · '),
       error: '',
     };
   });

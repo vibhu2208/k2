@@ -12,6 +12,7 @@ test('round-trips Bulk Photos filters through the URL', () => {
   const applied = {
     day: 'yesterday',
     customDate: '',
+    selectedDates: [],
     vehicle: 'MH12AB1234',
     operator: 'Ravi',
     ticketStatus: 'CLOSED',
@@ -46,4 +47,20 @@ test('preserves custom date only when day is custom', () => {
     bulkPhotosListPath(parsed),
     '/bulk-photos?day=custom&date=2026-10-21',
   );
+});
+
+test('serializes multiple selected dates', () => {
+  const applied = {
+    ...BULK_PHOTOS_FILTER_DEFAULTS,
+    day: 'custom',
+    customDate: '2026-10-01',
+    selectedDates: ['2026-10-01', '2026-10-03', '2026-10-05'],
+  };
+  const search = bulkPhotosSearchString(applied);
+  assert.equal(parseBulkPhotosSearch(search).day, 'custom');
+  assert.deepEqual(parseBulkPhotosSearch(search).selectedDates, [
+    '2026-10-01',
+    '2026-10-03',
+    '2026-10-05',
+  ]);
 });

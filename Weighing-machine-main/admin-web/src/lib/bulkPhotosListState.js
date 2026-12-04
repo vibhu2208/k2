@@ -6,6 +6,7 @@
 export const BULK_PHOTOS_FILTER_DEFAULTS = {
   day: 'today',
   customDate: '',
+  selectedDates: [],
   vehicle: 'all',
   operator: 'all',
   ticketStatus: 'all',
@@ -14,17 +15,38 @@ export const BULK_PHOTOS_FILTER_DEFAULTS = {
   search: '',
 };
 
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 function readSearchParams(search) {
   if (search instanceof URLSearchParams) return search;
   const text = String(search || '');
   return new URLSearchParams(text.startsWith('?') ? text.slice(1) : text);
 }
 
+function normalizeDates(values) {
+  return [
+    ...new Set(
+      (Array.isArray(values) ? values : String(values || '').split(','))
+        .map((value) => String(value || '').trim())
+        .filter((value) => YMD_RE.test(value)),
+    ),
+  ].sort();
+}
+
 export function parseBulkPhotosSearch(search) {
   const params = readSearchParams(search);
+  const day = params.get('day') || BULK_PHOTOS_FILTER_DEFAULTS.day;
+  const customDate = params.get('date') || BULK_PHOTOS_FILTER_DEFAULTS.customDate;
+  const selectedDates = normalizeDates(params.get('dates') || '');
   return {
-    day: params.get('day') || BULK_PHOTOS_FILTER_DEFAULTS.day,
-    customDate: params.get('date') || BULK_PHOTOS_FILTER_DEFAULTS.customDate,
+    day,
+    customDate,
+    selectedDates:
+      selectedDates.length > 0
+        ? selectedDates
+        : day === 'custom' && customDate
+          ? [customDate]
+          : [],
     vehicle: params.get('vehicle') || BULK_PHOTOS_FILTER_DEFAULTS.vehicle,
     operator: params.get('operator') || BULK_PHOTOS_FILTER_DEFAULTS.operator,
     ticketStatus: params.get('status') || BULK_PHOTOS_FILTER_DEFAULTS.ticketStatus,
@@ -37,8 +59,17 @@ export function parseBulkPhotosSearch(search) {
 export function serializeBulkPhotosSearch(state) {
   const params = new URLSearchParams();
   const day = state.day || BULK_PHOTOS_FILTER_DEFAULTS.day;
-  if (day !== BULK_PHOTOS_FILTER_DEFAULTS.day) params.set('day', day);
-  if (day === 'custom' && state.customDate) params.set('date', state.customDate);
+  const selectedDates = normalizeDates(state.selectedDates || []);
+  if (selectedDates.length > 1) {
+    params.set('day', 'custom');
+    params.set('dates', selectedDates.join(','));
+  } else if (day !== BULK_PHOTOS_FILTER_DEFAULTS.day) {
+    params.set('day', day);
+  }
+  if (day === 'custom' && selectedDates.length <= 1) {
+    const single = selectedDates[0] || state.customDate;
+    if (single) params.set('date', single);
+  }
   if (state.vehicle && state.vehicle !== BULK_PHOTOS_FILTER_DEFAULTS.vehicle) {
     params.set('vehicle', state.vehicle);
   }

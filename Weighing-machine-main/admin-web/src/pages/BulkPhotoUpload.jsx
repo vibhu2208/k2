@@ -90,14 +90,36 @@ function uniqueSorted(values) {
   );
 }
 
-function dayLabel(day, customDate) {
-  if (day === 'custom' && customDate) return customDate;
-  return DAY_OPTIONS.find((o) => o.v === day)?.l?.toLowerCase() || day;
+function toLocalYmd(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return ymd(d);
 }
 
-function zipName(day, customDate) {
-  const stamp = day === 'custom' && customDate ? customDate : day;
-  return `remote-reports-${stamp}`;
+function listDatesFromRange(range) {
+  const start = new Date(range.from);
+  const end = new Date(range.to);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return [];
+  const out = [];
+  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+  while (cursor <= endDay) {
+    out.push(ymd(cursor));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return out;
+}
+
+function selectedDatesLabel(dates) {
+  if (!dates.length) return 'no dates selected';
+  if (dates.length === 1) return dates[0];
+  return `${dates.length} dates (${dates[0]} to ${dates[dates.length - 1]})`;
+}
+
+function zipName(dates) {
+  if (!dates.length) return 'remote-reports';
+  if (dates.length === 1) return `remote-reports-${dates[0]}`;
+  return `remote-reports-${dates[0]}_to_${dates[dates.length - 1]}`;
 }
 
 const PHOTO_MAPPING_STORAGE_KEY = 'wb_bulk_photo_mapping';
@@ -165,6 +187,12 @@ export default function BulkPhotoUpload() {
     search,
   } = filters;
   const customDate = filterCustomDate || ymd();
+  const selectedDates = useMemo(() => {
+    if (filters.selectedDates?.length) return [...filters.selectedDates].sort();
+    if (day === 'custom' && customDate) return [customDate];
+    return listDatesFromRange(periodToRange(day));
+  }, [filters.selectedDates, day, customDate]);
+  const [dateInput, setDateInput] = useState(customDate);
   const [searchInput, setSearchInput] = useState(search);
   const draft = peekBulkPhotosDraft();
   const [rows, setRows] = useState([]);
@@ -193,7 +221,18 @@ export default function BulkPhotoUpload() {
       ...filters,
       ...patch,
     };
-    if (patch.day && patch.day !== 'custom') next.customDate = '';
+    if (patch.day && patch.day !== 'custom' && !('selectedDates' in patch)) {
+      next.customDate = '';
+      next.selectedDates = [];
+    }
+    if ('selectedDates' in patch) {
+      next.selectedDates = [...new Set(patch.selectedDates || [])].sort();
+      if (next.selectedDates.length === 1) next.customDate = next.selectedDates[0];
+      if (next.selectedDates.length > 1) {
+        next.day = 'custom';
+        next.customDate = next.selectedDates[0];
+      }
+    }
     setSearchParams(serializeBulkPhotosSearch(next), { replace: true });
   }
 
@@ -201,13 +240,19 @@ export default function BulkPhotoUpload() {
     setLoading(true);
     setError('');
     try {
-      const range = day === 'custom' ? rangeForLocalDate(customDate) : periodToRange(day);
+      const orderedDates = [...selectedDates].sort();
+      if (!orderedDates.length) {
+        setRows([]);
+        return;
+      }
+      const firstRange = rangeForLocalDate(orderedDates[0]);
+      const lastRange = rangeForLocalDate(orderedDates[orderedDates.length - 1]);
+      const range = { from: firstRange.from, to: lastRange.to };
       const data = await api.getRemoteTrips({ ...range, limit: '500' });
-      const fromMs = Date.parse(range.from);
-      const toMs = Date.parse(range.to);
+      const selectedSet = new Set(orderedDates);
       const list = (data.rows || []).filter((row) => {
-        const t = new Date(row.timestamp_in || row.created_at).getTime();
-        return Number.isFinite(t) && t >= fromMs && t <= toMs;
+        const key = toLocalYmd(row.timestamp_in || row.created_at);
+        return key && selectedSet.has(key);
       });
       setRows(list);
     } catch (err) {
@@ -215,7 +260,7 @@ export default function BulkPhotoUpload() {
     } finally {
       setLoading(false);
     }
-  }, [day, customDate]);
+  }, [selectedDates]);
 
   useEffect(() => {
     load();
@@ -224,6 +269,10 @@ export default function BulkPhotoUpload() {
   useEffect(() => {
     setSearchInput(search);
   }, [search]);
+
+  useEffect(() => {
+    setDateInput(selectedDates[selectedDates.length - 1] || customDate || ymd());
+  }, [selectedDates, customDate]);
 
   useEffect(() => {
     const next = searchInput.trim();
@@ -280,9 +329,23 @@ export default function BulkPhotoUpload() {
     () => buildPhotoAssignments(files, rows, overrides),
     [files, rows, overrides],
   );
+  const assignmentTargets = useMemo(
+    () =>
+      assignments.flatMap((item) =>
+        (item.targets || []).map((target) => ({
+          ...item,
+          trip: target.trip,
+          replace: target.replace,
+          ready: true,
+          warning: '',
+          error: '',
+        })),
+      ),
+    [assignments],
+  );
   const expandedAssignments = useMemo(
-    () => expandMappedAssignments(assignments, photoMapping),
-    [assignments, photoMapping],
+    () => expandMappedAssignments(assignmentTargets, photoMapping),
+    [assignmentTargets, photoMapping],
   );
   const fileById = useMemo(() => new Map(files.map((f) => [f.id, f])), [files]);
   const ready = expandedAssignments.filter((a) => a.ready);
@@ -298,33 +361,48 @@ export default function BulkPhotoUpload() {
   }, [ready]);
 
   function pickDay(value) {
-    let nextDate = '';
-    if (value === 'today') nextDate = ymd();
-    if (value === 'tomorrow') {
-      const d = new Date();
-      d.setDate(d.getDate() + 1);
-      nextDate = ymd(d);
-    }
-    if (value === 'yesterday') {
-      const d = new Date();
-      d.setDate(d.getDate() - 1);
-      nextDate = ymd(d);
-    }
+    const dates = listDatesFromRange(periodToRange(value));
+    const useDates = value === 'last_7_days' ? dates : dates.slice(0, 1);
+    setDateInput(useDates[useDates.length - 1] || ymd());
     updateFilters({
-      day: value,
-      customDate: value === 'custom' ? customDate : nextDate,
+      day: value === 'last_7_days' ? 'custom' : value,
+      customDate: useDates[0] || '',
+      selectedDates: useDates,
       vehicle: 'all',
       operator: 'all',
     });
   }
 
-  function pickCustomDate(value) {
+  function addDate(value) {
+    if (!value) return;
+    const next = [...new Set([...selectedDates, value])].sort();
+    setDateInput(value);
     updateFilters({
       day: 'custom',
-      customDate: value,
+      customDate: next[0] || value,
+      selectedDates: next,
       vehicle: 'all',
       operator: 'all',
     });
+  }
+
+  function removeDate(value) {
+    const next = selectedDates.filter((d) => d !== value);
+    const fallback = next.length ? next : [ymd()];
+    updateFilters({
+      day: 'custom',
+      customDate: fallback[0],
+      selectedDates: fallback,
+    });
+  }
+
+  function isPresetActive(value) {
+    const preset = listDatesFromRange(periodToRange(value));
+    const picked = [...selectedDates].sort();
+    if (value === 'last_7_days') {
+      return preset.length === picked.length && preset.every((date, i) => date === picked[i]);
+    }
+    return picked.length === 1 && picked[0] === preset[0];
   }
 
   function addFiles(list, { directSlot = false } = {}) {
@@ -404,7 +482,15 @@ export default function BulkPhotoUpload() {
   }
 
   function setTripOverride(fileIdValue, tripId) {
-    setOverrides((prev) => ({ ...prev, [fileIdValue]: tripId }));
+    setOverrides((prev) => {
+      if (!tripId) {
+        if (!(fileIdValue in prev)) return prev;
+        const next = { ...prev };
+        delete next[fileIdValue];
+        return next;
+      }
+      return { ...prev, [fileIdValue]: tripId };
+    });
     setResults(null);
   }
 
@@ -438,7 +524,7 @@ export default function BulkPhotoUpload() {
     if (!ready.length || busy) return;
     if (
       !window.confirm(
-        `Upload ${ready.length} photo(s) onto ${tripIds.length} remote trip(s)? Existing camera slots will be replaced.`,
+        `Upload ${ready.length} photo(s) onto ${tripIds.length} remote trip(s) across ${selectedDates.length} selected date(s)? Existing camera slots will be replaced.`,
       )
     ) {
       return;
@@ -653,7 +739,7 @@ export default function BulkPhotoUpload() {
     setProgress({ done: 0, total: zipTrips.length, name: 'reports zip' });
     try {
       const zip = new JSZip();
-      const folderName = zipName(day, customDate);
+      const folderName = zipName([...selectedDates].sort());
       const folder = zip.folder(folderName);
       const failed = [];
       const filenameCounts = new Map();
@@ -738,7 +824,7 @@ export default function BulkPhotoUpload() {
           <button
             key={opt.v}
             type="button"
-            className={day === opt.v ? 'btn-primary' : 'btn-ghost'}
+            className={isPresetActive(opt.v) ? 'btn-primary' : 'btn-ghost'}
             onClick={() => pickDay(opt.v)}
           >
             {opt.l}
@@ -747,9 +833,27 @@ export default function BulkPhotoUpload() {
         <input
           type="date"
           className="field-input w-auto text-xs py-1"
-          value={customDate}
-          onChange={(e) => pickCustomDate(e.target.value)}
+          value={dateInput}
+          onChange={(e) => setDateInput(e.target.value)}
         />
+        <button type="button" className="btn-ghost text-xs" onClick={() => addDate(dateInput)}>
+          Add date
+        </button>
+        {selectedDates.length > 1 && (
+          <button
+            type="button"
+            className="btn-ghost text-xs text-red-300 hover:text-red-200"
+            onClick={() =>
+              updateFilters({
+                day: 'today',
+                customDate: ymd(),
+                selectedDates: [ymd()],
+              })
+            }
+          >
+            Reset to today
+          </button>
+        )}
         <button type="button" className="btn-ghost text-xs" onClick={load} disabled={loading}>
           {loading ? 'Loading…' : 'Refresh'}
         </button>
@@ -782,8 +886,21 @@ export default function BulkPhotoUpload() {
         </button>
         <span className="text-xs text-slate-500">
           {filteredRows.length} of {rows.length} trip{rows.length === 1 ? '' : 's'} ·{' '}
-          {dayLabel(day, customDate)}
+          {selectedDatesLabel(selectedDates)}
         </span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {selectedDates.map((date) => (
+          <button
+            key={date}
+            type="button"
+            className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-slate-500"
+            onClick={() => removeDate(date)}
+            title="Remove date"
+          >
+            {date} ×
+          </button>
+        ))}
       </div>
 
       <div className="card p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
@@ -989,7 +1106,7 @@ export default function BulkPhotoUpload() {
             {!loading && filteredRows.length === 0 && (
               <tr>
                 <td colSpan={8} className="p-6 text-center text-slate-500">
-                  No remote trips for {dayLabel(day, customDate)}
+                  No remote trips for {selectedDatesLabel(selectedDates)}
                   {rows.length ? ' with these filters' : ''}.{' '}
                   <Link to="/plan-gaps/fill" className="text-brand-300 hover:underline">
                     Fill blocked slips
@@ -1150,16 +1267,21 @@ export default function BulkPhotoUpload() {
                       )}
                     </td>
                     <td className="p-3">
+                      <div className="text-xs text-slate-300 mb-1">
+                        {item.targets?.length || 0} trip{(item.targets?.length || 0) === 1 ? '' : 's'}
+                      </div>
                       <select
                         className="field-input text-xs py-1 min-w-[11rem]"
-                        value={item.trip?.id || ''}
+                        value={overrides[item.fileId] || ''}
                         disabled={busy || !options.length}
                         onChange={(e) => setTripOverride(item.fileId, e.target.value)}
                       >
-                        <option value="">Select trip…</option>
+                        <option value="">
+                          {options.length > 1 ? `All matched trips (${options.length})` : 'Matched trip'}
+                        </option>
                         {options.map((trip) => (
                           <option key={trip.id} value={trip.id}>
-                            {trip.slip_number} · {trip.truck_number}
+                            Only {trip.slip_number} · {trip.truck_number}
                           </option>
                         ))}
                       </select>
@@ -1167,7 +1289,7 @@ export default function BulkPhotoUpload() {
                     <td className="p-3 text-xs space-y-1">
                       {item.ready && (
                         <Badge tone={item.replace ? 'warning' : 'success'}>
-                          {item.replace ? 'Replace' : 'Ready'}
+                          {item.replace ? 'Replace existing' : 'Ready'}
                         </Badge>
                       )}
                       {!item.ready && <Badge tone="danger">Fix</Badge>}
