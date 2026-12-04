@@ -89,6 +89,16 @@ const heavyLimiter = rateLimit({
   message: { ok: false, error: 'Too many heavy requests — slow down' },
 });
 
+/** List + photo-attach are used by Bulk Photos fan-out; keep them out of the 30/min heavy bucket. */
+function remoteTripsHeavyGate(req, res, next) {
+  if (req.method === 'GET') return next();
+  const path = String(req.path || '');
+  if (req.method === 'PATCH' && (path === '/photos' || path.endsWith('/photos'))) {
+    return next();
+  }
+  return heavyLimiter(req, res, next);
+}
+
 app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
@@ -99,7 +109,7 @@ app.use('/reports', reportsRoutes);
 app.use('/settings', settingsRoutes);
 app.use('/sync', syncRoutes);
 app.use('/media', mediaRoutes);
-app.use('/remote-trips', heavyLimiter, remoteTripsRoutes);
+app.use('/remote-trips', remoteTripsHeavyGate, remoteTripsRoutes);
 app.use('/slip-reservations', slipReservationsRoutes);
 app.use('/offset-audit', offsetAuditRoutes);
 

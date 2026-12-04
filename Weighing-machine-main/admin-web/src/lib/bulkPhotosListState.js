@@ -3,10 +3,12 @@
  * while a sidebar click on /bulk-photos (no query) returns to defaults.
  */
 
+const EMPTY_DATES = Object.freeze([]);
+
 export const BULK_PHOTOS_FILTER_DEFAULTS = {
   day: 'today',
   customDate: '',
-  selectedDates: [],
+  selectedDates: EMPTY_DATES,
   vehicle: 'all',
   operator: 'all',
   ticketStatus: 'all',
@@ -46,7 +48,7 @@ export function parseBulkPhotosSearch(search) {
         ? selectedDates
         : day === 'custom' && customDate
           ? [customDate]
-          : [],
+          : EMPTY_DATES,
     vehicle: params.get('vehicle') || BULK_PHOTOS_FILTER_DEFAULTS.vehicle,
     operator: params.get('operator') || BULK_PHOTOS_FILTER_DEFAULTS.operator,
     ticketStatus: params.get('status') || BULK_PHOTOS_FILTER_DEFAULTS.ticketStatus,

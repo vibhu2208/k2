@@ -1158,13 +1158,15 @@ async function reconcileRemoteTripsFromMirror(
           timestamp_in = COALESCE($13, timestamp_in),
           timestamp_out = COALESCE($14, timestamp_out),
           local_id = COALESCE($15, local_id),
-          arrival_photo_1 = COALESCE($16, arrival_photo_1),
-          arrival_photo_2 = COALESCE($17, arrival_photo_2),
-          arrival_photo_3 = COALESCE($18, arrival_photo_3),
-          departure_photo_1 = COALESCE($19, departure_photo_1),
-          departure_photo_2 = COALESCE($20, departure_photo_2),
-          departure_photo_3 = COALESCE($21, departure_photo_3),
-          report_s3_key = COALESCE($22, report_s3_key),
+          -- Never clobber admin/bulk photo keys with stale mirror keys.
+          -- Mirror only fills empty slots; attachPhotos owns replacements.
+          arrival_photo_1 = COALESCE(arrival_photo_1, $16),
+          arrival_photo_2 = COALESCE(arrival_photo_2, $17),
+          arrival_photo_3 = COALESCE(arrival_photo_3, $18),
+          departure_photo_1 = COALESCE(departure_photo_1, $19),
+          departure_photo_2 = COALESCE(departure_photo_2, $20),
+          departure_photo_3 = COALESCE(departure_photo_3, $21),
+          report_s3_key = COALESCE(report_s3_key, $22),
           ticket_status = CASE
             WHEN $23 = 'CLOSED' THEN 'CLOSED'
             WHEN ticket_status = 'CLOSED' THEN ticket_status

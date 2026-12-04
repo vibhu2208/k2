@@ -74,6 +74,28 @@ async function mapPool(items, limit, fn) {
   return out;
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRateLimitedError(err) {
+  return /too many|slow down|rate limit|429/i.test(String(err?.message || err || ''));
+}
+
+async function withRateLimitRetry(fn, { tries = 6, baseMs = 1200 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt < tries; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isRateLimitedError(err) || attempt === tries - 1) throw err;
+      await sleep(baseMs * 2 ** attempt);
+    }
+  }
+  throw lastErr;
+}
+
 function isWaiting(row) {
   return Boolean(row.release_at) && new Date(row.release_at).getTime() > Date.now();
 }
@@ -187,11 +209,13 @@ export default function BulkPhotoUpload() {
     search,
   } = filters;
   const customDate = filterCustomDate || ymd();
+  // Stabilize on a string key — parseBulkPhotosSearch() returns a new array each render.
+  const selectedDatesKey = (filters.selectedDates || []).join(',');
   const selectedDates = useMemo(() => {
-    if (filters.selectedDates?.length) return [...filters.selectedDates].sort();
+    if (selectedDatesKey) return selectedDatesKey.split(',').filter(Boolean).sort();
     if (day === 'custom' && customDate) return [customDate];
     return listDatesFromRange(periodToRange(day));
-  }, [filters.selectedDates, day, customDate]);
+  }, [selectedDatesKey, day, customDate]);
   const [dateInput, setDateInput] = useState(customDate);
   const [searchInput, setSearchInput] = useState(search);
   const draft = peekBulkPhotosDraft();
@@ -262,6 +286,7 @@ export default function BulkPhotoUpload() {
     }
   }, [selectedDates]);
 
+  // Depend on the stable date key so URL re-parses do not spam /remote-trips.
   useEffect(() => {
     load();
   }, [load]);
@@ -537,7 +562,8 @@ export default function BulkPhotoUpload() {
 
     const uploaded = [];
     try {
-      await mapPool(ready, 3, async (item) => {
+      // Keep upload concurrency low so media + attach do not trip rate limits.
+      await mapPool(ready, 2, async (item) => {
         const entry = fileById.get(item.fileId);
         setProgress((p) => ({
           done: p?.done || 0,
@@ -545,11 +571,13 @@ export default function BulkPhotoUpload() {
           name: item.name,
         }));
         try {
-          const uploadedPhoto = await api.uploadRemoteTripPhoto(
-            item.trip.slip_number,
-            item.parsed.slot,
-            entry.file,
-            item.parsed.pass,
+          const uploadedPhoto = await withRateLimitRetry(() =>
+            api.uploadRemoteTripPhoto(
+              item.trip.slip_number,
+              item.parsed.slot,
+              entry.file,
+              item.parsed.pass,
+            ),
           );
           uploaded.push({
             ...item,
@@ -581,10 +609,16 @@ export default function BulkPhotoUpload() {
         });
       }
 
+      let attachDone = 0;
       for (const [tripId, photoS3Keys] of byTrip.entries()) {
+        setProgress({
+          done: attachDone,
+          total: byTrip.size,
+          name: `attach ${tripId}`,
+        });
         try {
           // eslint-disable-next-line no-await-in-loop
-          await api.attachRemoteTripPhotos(tripId, photoS3Keys);
+          await withRateLimitRetry(() => api.attachRemoteTripPhotos(tripId, photoS3Keys));
           for (const item of uploaded) {
             if (item.trip.id === tripId && item.status === 'uploaded') item.status = 'attached';
           }
@@ -596,6 +630,9 @@ export default function BulkPhotoUpload() {
             }
           }
         }
+        attachDone += 1;
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(150);
       }
 
       const attached = uploaded.filter((r) => r.status === 'attached').length;
@@ -607,13 +644,21 @@ export default function BulkPhotoUpload() {
           : `Attached ${attached} photo(s) to ${byTrip.size} trip(s). The weighbridge PC re-pulls them on the next sync.`,
       );
       if (attached) {
-        const attachedIds = new Set(
-          uploaded.filter((r) => r.status === 'attached').map((r) => r.fileId),
+        const byFile = new Map();
+        for (const row of uploaded) {
+          const list = byFile.get(row.fileId) || [];
+          list.push(row);
+          byFile.set(row.fileId, list);
+        }
+        const fullyDone = new Set(
+          [...byFile.entries()]
+            .filter(([, rows]) => rows.length && rows.every((r) => r.status === 'attached'))
+            .map(([fileId]) => fileId),
         );
         setFiles((prev) => {
           const keep = [];
           for (const f of prev) {
-            if (attachedIds.has(f.id)) {
+            if (fullyDone.has(f.id)) {
               if (f.preview) URL.revokeObjectURL(f.preview);
             } else {
               keep.push(f);
