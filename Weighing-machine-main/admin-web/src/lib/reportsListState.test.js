@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   REPORTS_FILTER_DEFAULTS,
+  editBackLabel,
+  editBackPath,
   isDefaultReportsState,
   parseReportsSearch,
+  reportEditPath,
   reportsListPath,
   reportsSearchString,
   reportsTableView,
+  safeAppPath,
 } from './reportsListState.js';
 
 test('round-trips applied Reports filters through the URL', () => {
@@ -79,4 +83,22 @@ test('edit URLs keep the current Reports search string', () => {
     '/reports?period=today&status=CLOSED&q=8815',
   );
   assert.equal(isDefaultReportsState(parseReportsSearch('period=today')), false);
+});
+
+test('edit back path prefers returnTo over Reports filters', () => {
+  const returnTo = '/bulk-photos?day=yesterday&photos=missing';
+  const editUrl = reportEditPath('WB123', { returnTo });
+  assert.equal(editUrl, `/reports/WB123/edit?returnTo=${encodeURIComponent(returnTo)}`);
+  assert.equal(editBackPath(editUrl.split('?')[1]), returnTo);
+  assert.equal(
+    editBackPath('period=today&status=CLOSED&q=8815'),
+    '/reports?period=today&status=CLOSED&q=8815',
+  );
+  assert.equal(editBackPath(''), '/reports');
+  assert.equal(editBackLabel('/bulk-photos?day=today'), '← Bulk photos');
+  assert.equal(editBackLabel('/reports?period=today'), '← Reports');
+  assert.equal(safeAppPath('https://evil.example/'), null);
+  assert.equal(safeAppPath('//evil.example'), null);
+  assert.equal(safeAppPath('/login'), null);
+  assert.equal(safeAppPath('/bulk-photos?day=yesterday'), '/bulk-photos?day=yesterday');
 });

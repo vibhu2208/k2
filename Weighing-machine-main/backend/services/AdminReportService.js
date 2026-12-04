@@ -17,7 +17,7 @@ const {
   setPassSnapshots,
 } = require('../utils/tripPhotos');
 const { resolveVehicleType, isHywa } = require('../utils/vehicleTypes');
-const { TICKET_STATUS } = require('../utils/constants');
+const { TICKET_STATUS, TRANSACTION_STATUS } = require('../utils/constants');
 const { toPublicTransaction } = require('../utils/transactionPublic');
 const logger = require('../utils/logger');
 
@@ -161,23 +161,52 @@ async function performClosedReportUpdate(data = {}) {
 
   const updates = {};
 
+  const cancelling =
+    String(data.cancel || '').toLowerCase() === 'true' ||
+    String(data.ticket_status || '').toUpperCase() === 'CANCELLED';
+
   if (data.gross_weight != null && data.gross_weight !== '') {
     const gross = Math.round(Number(data.gross_weight));
-    if (!Number.isFinite(gross) || gross <= 0) throw new Error('Valid gross weight is required');
-    updates.gross_weight = gross;
-    updates.raw_gross_weight = gross;
+    if (!Number.isFinite(gross)) throw new Error('Valid gross weight is required');
+    if (gross <= 0) {
+      if (cancelling) {
+        updates.gross_weight = 0;
+        updates.raw_gross_weight = 0;
+      } else if (!data.remote) {
+        throw new Error('Valid gross weight is required');
+      }
+      // Remote non-cancel (e.g. photo-only on a cancelled ticket): skip weight field.
+    } else {
+      updates.gross_weight = gross;
+      updates.raw_gross_weight = gross;
+    }
   }
 
   if (data.tare_weight != null && data.tare_weight !== '') {
     const tare = Math.round(Number(data.tare_weight));
-    if (!Number.isFinite(tare) || tare <= 0) throw new Error('Valid tare weight is required');
-    updates.tare_weight = tare;
-    updates.raw_tare_weight = tare;
+    if (!Number.isFinite(tare)) throw new Error('Valid tare weight is required');
+    if (tare <= 0) {
+      if (cancelling) {
+        updates.tare_weight = 0;
+        updates.raw_tare_weight = 0;
+      } else if (!data.remote) {
+        throw new Error('Valid tare weight is required');
+      }
+    } else {
+      updates.tare_weight = tare;
+      updates.raw_tare_weight = tare;
+    }
   }
 
   const gross = updates.gross_weight ?? txn.gross_weight;
   const tare = updates.tare_weight ?? txn.tare_weight;
-  if (gross != null && tare != null && Number(gross) < Number(tare)) {
+  if (
+    gross != null &&
+    tare != null &&
+    Number(gross) > 0 &&
+    Number(tare) > 0 &&
+    Number(gross) < Number(tare)
+  ) {
     throw new Error('Gross weight must be greater than tare weight');
   }
 
@@ -204,11 +233,9 @@ async function performClosedReportUpdate(data = {}) {
   }
   if (data.destination != null) {
     const value = String(data.destination).trim();
-    const cancelling =
-      String(data.cancel || '').toLowerCase() === 'true' ||
-      String(data.ticket_status || '').toUpperCase() === 'CANCELLED' ||
-      value.toUpperCase() === 'CANCEL';
-    if (cancelling && value) {
+    const destinationCancel =
+      cancelling || value.toUpperCase() === 'CANCEL';
+    if (destinationCancel && value) {
       updates.destination = value;
     }
   }
@@ -492,6 +519,85 @@ function applyRemoteDelete(data = {}) {
   return performClosedReportDelete({ ...data, remote: true });
 }
 
+/**
+ * Apply admin cancel_report: void a CLOSED (or already-CANCELLED) ticket locally.
+ * Dedicated path so cancel never goes through weight validation on edit_report.
+ */
+async function applyRemoteCancel(data = {}) {
+  const slip = String(data.slipNumber || data.slip_number || '').trim();
+  logger.info('Applying remote report cancel', { slip });
+  const txn = findClosedBySlip(slip);
+  if (!txn) {
+    throw new Error('Report not found for that slip number');
+  }
+  if (txn.ticket_status === TICKET_STATUS.DELETED) {
+    throw new Error('This report has already been deleted');
+  }
+
+  const CANCEL = 'CANCEL';
+  const alreadyCancelled = String(txn.ticket_status || '').toUpperCase() === 'CANCELLED';
+  const timestampIn =
+    data.timestamp_in ||
+    data.timestamp_out ||
+    txn.timestamp_in ||
+    txn.timestamp_out ||
+    new Date().toISOString();
+  const plate = String(data.truck_number || data.truckNumber || txn.truck_number || '')
+    .trim()
+    .toUpperCase();
+  const truckNumber = plate && plate !== CANCEL ? plate : CANCEL;
+
+  if (!alreadyCancelled) {
+    TransactionService.updateFields(txn.id, {
+      ticket_status: TICKET_STATUS.CANCELLED,
+      status: TRANSACTION_STATUS.CANCELLED,
+      material: CANCEL,
+      customer_name: CANCEL,
+      destination: CANCEL,
+      operator_name: CANCEL,
+      company: CANCEL,
+      truck_number: truckNumber,
+      gross_weight: 0,
+      tare_weight: 0,
+      raw_gross_weight: 0,
+      raw_tare_weight: 0,
+      timestamp_in: timestampIn,
+      timestamp_out: timestampIn,
+      notes: txn.notes
+        ? `${txn.notes}; Cancelled by admin`
+        : 'Cancelled by admin',
+    });
+  }
+
+  let reportPath = null;
+  try {
+    const regen = await ReportService.regenerateTripPDF(txn.id);
+    if (regen?.ok) reportPath = regen.path;
+    else {
+      logger.warn('Cancel report PDF regen failed', {
+        slip,
+        error: regen?.error,
+      });
+    }
+  } catch (err) {
+    logger.warn('Cancel report PDF regen failed', { slip, message: err.message });
+  }
+
+  try {
+    require('./CloudAdminSyncService').enqueuePush(txn.id);
+  } catch (_e) { /* optional */ }
+
+  const updated = TransactionService.getById(txn.id);
+  return {
+    ok: true,
+    transaction: toPublicTransaction(updated),
+    reportPath,
+    slip_number: updated.slip_number,
+    transactionId: updated.id,
+    requeued: alreadyCancelled,
+  };
+}
+
 module.exports = {
   listRecentClosedReports,
   getClosedReportBySlip,
@@ -500,4 +606,5 @@ module.exports = {
   deleteClosedReport,
   applyRemoteUpdate,
   applyRemoteDelete,
+  applyRemoteCancel,
 };

@@ -166,7 +166,7 @@ router.get('/:slip', async (req, res) => {
     const result = await query(
       `SELECT * FROM transactions_mirror
        WHERE site_id = ANY($1::text[]) AND slip_number = $2
-       ORDER BY ${PHOTO_SCORE_SQL} DESC
+       ORDER BY ${PHOTO_SCORE_SQL} DESC, updated_at DESC NULLS LAST
        LIMIT 1`,
       [aliases, slip],
     );
@@ -193,7 +193,7 @@ router.get('/:slip/pdf', pdfLimiter, async (req, res) => {
     const result = await query(
       `SELECT * FROM transactions_mirror
        WHERE site_id = ANY($1::text[]) AND slip_number = $2
-       ORDER BY ${PHOTO_SCORE_SQL} DESC
+       ORDER BY ${PHOTO_SCORE_SQL} DESC, updated_at DESC NULLS LAST
        LIMIT 1`,
       [aliases, slip],
     );
@@ -251,6 +251,7 @@ function normalizeAdminSlipNumber(input) {
 router.post('/:slip/edit', requireRole('admin'), async (req, res) => {
   try {
     const siteId = getSiteId();
+    const aliases = siteIdAliases(siteId);
     const slip = String(req.params.slip || '').trim();
     const body = req.body || {};
     const newSlipNumber = normalizeAdminSlipNumber(body.newSlipNumber || body.slip_number);
@@ -274,7 +275,9 @@ router.post('/:slip/edit', requireRole('admin'), async (req, res) => {
       photoS3Keys: body.photoS3Keys || [],
     };
 
-    // Optimistic mirror update so admin Reports show the new tare/gross immediately.
+    // Optimistic mirror update so admin Reports show the new tare/gross/photos immediately.
+    // Must use site-id aliases — GET already does (WB-03 vs "WB - 03"), and an exact
+    // site_id match silently updates 0 rows while still queuing the PC command.
     // The weighbridge PC still applies the command to local SQLite + regenerates PDF.
     const sets = [];
     const params = [];
@@ -291,13 +294,23 @@ router.post('/:slip/edit', requireRole('admin'), async (req, res) => {
     ];
     for (const [col, value] of fields) {
       if (value === undefined || value === null || value === '') continue;
+      if (col.includes('weight')) {
+        const num = Number(value);
+        // Do not optimistic-write non-positive weights (cancelled voids use cancel_report).
+        if (!Number.isFinite(num) || num <= 0) continue;
+        sets.push(`${col} = $${idx++}`);
+        params.push(num);
+        continue;
+      }
       sets.push(`${col} = $${idx++}`);
-      params.push(col.includes('weight') ? Number(value) : value);
+      params.push(value);
     }
     if (newSlipNumber && newSlipNumber !== slip) {
       const taken = await query(
-        'SELECT slip_number FROM transactions_mirror WHERE site_id = $1 AND slip_number = $2 LIMIT 1',
-        [siteId, newSlipNumber],
+        `SELECT slip_number FROM transactions_mirror
+         WHERE site_id = ANY($1::text[]) AND slip_number = $2
+         LIMIT 1`,
+        [aliases, newSlipNumber],
       );
       if (taken.rows[0]) {
         return res.status(409).json({
@@ -321,12 +334,18 @@ router.post('/:slip/edit', requireRole('admin'), async (req, res) => {
     }
     if (sets.length) {
       sets.push('updated_at = now()');
-      params.push(siteId, slip);
-      await query(
+      params.push(aliases, slip);
+      const updated = await query(
         `UPDATE transactions_mirror SET ${sets.join(', ')}
-         WHERE site_id = $${idx++} AND slip_number = $${idx}`,
+         WHERE site_id = ANY($${idx++}::text[]) AND slip_number = $${idx}`,
         params,
       );
+      if (!updated.rowCount) {
+        return res.status(404).json({
+          ok: false,
+          error: 'Report not found in mirror — refresh and try again',
+        });
+      }
     }
 
     // Keep remote_trips in sync when photos / vehicle are updated via Report Edit.
@@ -390,13 +409,15 @@ router.post('/:slip/cancel', requireRole('admin'), async (req, res) => {
     const slip = String(req.params.slip || '').trim();
     if (!slip) return res.status(400).json({ ok: false, error: 'Slip is required' });
     const siteId = getSiteId();
+    const aliases = siteIdAliases(siteId);
     const CANCEL = 'CANCEL';
 
     const mirrorRes = await query(
       `SELECT * FROM transactions_mirror
-       WHERE site_id = $1 AND UPPER(slip_number) = UPPER($2)
+       WHERE site_id = ANY($1::text[]) AND UPPER(slip_number) = UPPER($2)
+       ORDER BY ${PHOTO_SCORE_SQL} DESC, updated_at DESC NULLS LAST
        LIMIT 1`,
-      [siteId, slip],
+      [aliases, slip],
     );
     const mirror = mirrorRes.rows[0] || null;
     // Already-cancelled cloud rows still get a fresh PC command (failed/stuck sync).
@@ -423,8 +444,8 @@ router.post('/:slip/cancel', requireRole('admin'), async (req, res) => {
              timestamp_in = $5,
              timestamp_out = $5,
              updated_at = now()
-         WHERE site_id = $1 AND UPPER(slip_number) = UPPER($2)`,
-        [siteId, slip, CANCEL, truckNumber, timestampIn],
+         WHERE site_id = ANY($1::text[]) AND UPPER(slip_number) = UPPER($2)`,
+        [aliases, slip, CANCEL, truckNumber, timestampIn],
       );
     }
 

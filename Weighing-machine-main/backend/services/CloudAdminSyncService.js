@@ -459,6 +459,24 @@ async function applyCommand(row) {
     await deleteMirrorRow(payload.slipNumber);
     return;
   }
+  if (row.type === 'cancel_report') {
+    const result = await AdminReportService.applyRemoteCancel(payload);
+    const lookupSlip = result?.slip_number || payload.slipNumber || payload.slip_number;
+    const txn =
+      TransactionService.getById(result?.transactionId) ||
+      TransactionService.getBySlipNumber(lookupSlip);
+    if (txn) {
+      try {
+        await pushTransaction(txn);
+      } catch (err) {
+        logger.warn('CloudAdminSync mirror push after cancel failed', {
+          slip: lookupSlip,
+          message: err.message,
+        });
+      }
+    }
+    return;
+  }
   if (row.type === 'sync_open_tickets') {
     const result = await pushAllOpenTickets();
     logger.info('CloudAdminSync sync_open_tickets command done', result);
@@ -598,15 +616,22 @@ async function pushOffsetAuditMirror(payload = {}) {
 
 async function pullCommands() {
   const siteId = getSiteId();
+  const { siteIdAliases } = require('../utils/siteId');
+  const aliases = siteIdAliases(siteId);
+  // Pull under WB-03 and "WB - 03" — older commands/rows may use either spelling.
   const res = await pg.query(
     `SELECT id, type, payload FROM admin_commands
-     WHERE site_id = $1 AND status = 'pending'
+     WHERE site_id = ANY($1::text[]) AND status = 'pending'
      ORDER BY created_at ASC LIMIT 20`,
-    [siteId],
+    [aliases],
   );
   const rows = res.rows || [];
   if (rows.length) {
-    logger.info('CloudAdminSync pulling commands', { siteId, count: rows.length });
+    logger.info('CloudAdminSync pulling commands', {
+      siteId,
+      aliases,
+      count: rows.length,
+    });
   }
   for (const row of rows) {
     try {

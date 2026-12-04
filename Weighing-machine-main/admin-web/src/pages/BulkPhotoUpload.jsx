@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import JSZip from 'jszip';
 import blankPhotoUrl from '../assets/blank-photo.png';
 import { api } from '../api/client.js';
@@ -17,6 +17,17 @@ import {
   ymd,
 } from '../lib/format.js';
 import { FILL_VEHICLES, samePlate } from '../lib/fillLists.js';
+import {
+  rememberBulkPhotosDraft,
+  peekBulkPhotosDraft,
+  clearBulkPhotosDraft,
+} from '../lib/bulkPhotosDraft.js';
+import {
+  bulkPhotosListPath,
+  parseBulkPhotosSearch,
+  serializeBulkPhotosSearch,
+} from '../lib/bulkPhotosListState.js';
+import { reportEditPath } from '../lib/reportsListState.js';
 import {
   buildPhotoAssignments,
   defaultPhotoMapping,
@@ -141,23 +152,30 @@ function savePhotoMapping(mapping) {
 }
 
 export default function BulkPhotoUpload() {
-  const [day, setDay] = useState('today');
-  const [customDate, setCustomDate] = useState(ymd());
-  const [vehicle, setVehicle] = useState('all');
-  const [operator, setOperator] = useState('all');
-  const [ticketStatus, setTicketStatus] = useState('all');
-  const [syncFilter, setSyncFilter] = useState('all');
-  const [photoFilter, setPhotoFilter] = useState('all');
-  const [search, setSearch] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const filters = parseBulkPhotosSearch(searchParams);
+  const {
+    day,
+    customDate: filterCustomDate,
+    vehicle,
+    operator,
+    ticketStatus,
+    syncFilter,
+    photoFilter,
+    search,
+  } = filters;
+  const customDate = filterCustomDate || ymd();
+  const [searchInput, setSearchInput] = useState(search);
+  const draft = peekBulkPhotosDraft();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const [files, setFiles] = useState([]);
-  const [overrides, setOverrides] = useState({});
+  const [message, setMessage] = useState(() => draft.message || '');
+  const [files, setFiles] = useState(() => draft.files || []);
+  const [overrides, setOverrides] = useState(() => draft.overrides || {});
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
-  const [results, setResults] = useState(null);
+  const [results, setResults] = useState(() => draft.results || null);
   const [dragOver, setDragOver] = useState(false);
   const [zipBusy, setZipBusy] = useState(false);
   const [imageBusyId, setImageBusyId] = useState('');
@@ -168,6 +186,16 @@ export default function BulkPhotoUpload() {
   const [photoMapping, setPhotoMapping] = useState(loadPhotoMapping);
   const [configOpen, setConfigOpen] = useState(false);
   const [draftMapping, setDraftMapping] = useState(loadPhotoMapping);
+  const listReturnTo = bulkPhotosListPath(filters);
+
+  function updateFilters(patch) {
+    const next = {
+      ...filters,
+      ...patch,
+    };
+    if (patch.day && patch.day !== 'custom') next.customDate = '';
+    setSearchParams(serializeBulkPhotosSearch(next), { replace: true });
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -194,14 +222,25 @@ export default function BulkPhotoUpload() {
   }, [load]);
 
   useEffect(() => {
-    return () => {
-      files.forEach((f) => {
-        if (f.preview) URL.revokeObjectURL(f.preview);
-      });
-    };
-    // Only revoke on unmount; addFiles/clearFiles revoke replaced URLs themselves.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    setSearchInput(search);
+  }, [search]);
+
+  useEffect(() => {
+    const next = searchInput.trim();
+    const timer = setTimeout(() => {
+      setSearchParams((current) => {
+        const parsed = parseBulkPhotosSearch(current);
+        if (next === parsed.search) return current;
+        return serializeBulkPhotosSearch({ ...parsed, search: next });
+      }, { replace: true });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput, setSearchParams]);
+
+  // Keep staged uploads across Edit navigation (do not revoke previews on unmount).
+  useEffect(() => {
+    rememberBulkPhotosDraft({ files, overrides, results, message });
+  }, [files, overrides, results, message]);
 
   const vehicles = useMemo(() => {
     const fromTrips = uniqueSorted(rows.map((r) => r.truck_number));
@@ -259,27 +298,33 @@ export default function BulkPhotoUpload() {
   }, [ready]);
 
   function pickDay(value) {
-    setDay(value);
-    setVehicle('all');
-    setOperator('all');
-    if (value === 'today') setCustomDate(ymd());
+    let nextDate = '';
+    if (value === 'today') nextDate = ymd();
     if (value === 'tomorrow') {
       const d = new Date();
       d.setDate(d.getDate() + 1);
-      setCustomDate(ymd(d));
+      nextDate = ymd(d);
     }
     if (value === 'yesterday') {
       const d = new Date();
       d.setDate(d.getDate() - 1);
-      setCustomDate(ymd(d));
+      nextDate = ymd(d);
     }
+    updateFilters({
+      day: value,
+      customDate: value === 'custom' ? customDate : nextDate,
+      vehicle: 'all',
+      operator: 'all',
+    });
   }
 
   function pickCustomDate(value) {
-    setCustomDate(value);
-    setDay('custom');
-    setVehicle('all');
-    setOperator('all');
+    updateFilters({
+      day: 'custom',
+      customDate: value,
+      vehicle: 'all',
+      operator: 'all',
+    });
   }
 
   function addFiles(list, { directSlot = false } = {}) {
@@ -355,6 +400,7 @@ export default function BulkPhotoUpload() {
     setResults(null);
     setMessage('');
     setProgress(null);
+    clearBulkPhotosDraft();
   }
 
   function setTripOverride(fileIdValue, tripId) {
@@ -646,10 +692,14 @@ export default function BulkPhotoUpload() {
       }
       const packed = await zip.generateAsync({
         type: 'blob',
+        mimeType: 'application/zip',
         compression: 'DEFLATE',
         compressionOptions: { level: 6 },
       });
-      api.saveBlob(packed, `${folderName}.zip`);
+      api.saveBlob(
+        new Blob([packed], { type: 'application/zip' }),
+        `${folderName}.zip`,
+      );
       setZipOpen(false);
       setMessage(
         failed.length
@@ -740,7 +790,7 @@ export default function BulkPhotoUpload() {
         <select
           className="field-input text-sm"
           value={vehicle}
-          onChange={(e) => setVehicle(e.target.value)}
+          onChange={(e) => updateFilters({ vehicle: e.target.value })}
         >
           <option value="all">All vehicles</option>
           {vehicles.map((v) => (
@@ -752,7 +802,7 @@ export default function BulkPhotoUpload() {
         <select
           className="field-input text-sm"
           value={operator}
-          onChange={(e) => setOperator(e.target.value)}
+          onChange={(e) => updateFilters({ operator: e.target.value })}
         >
           <option value="all">All operators</option>
           {operators.map((o) => (
@@ -764,7 +814,7 @@ export default function BulkPhotoUpload() {
         <select
           className="field-input text-sm"
           value={ticketStatus}
-          onChange={(e) => setTicketStatus(e.target.value)}
+          onChange={(e) => updateFilters({ ticketStatus: e.target.value })}
         >
           <option value="all">All tickets</option>
           <option value="CLOSED">Closed</option>
@@ -773,7 +823,7 @@ export default function BulkPhotoUpload() {
         <select
           className="field-input text-sm"
           value={syncFilter}
-          onChange={(e) => setSyncFilter(e.target.value)}
+          onChange={(e) => updateFilters({ syncFilter: e.target.value })}
         >
           <option value="all">All sync</option>
           <option value="synced">Synced</option>
@@ -783,7 +833,7 @@ export default function BulkPhotoUpload() {
         <select
           className="field-input text-sm"
           value={photoFilter}
-          onChange={(e) => setPhotoFilter(e.target.value)}
+          onChange={(e) => updateFilters({ photoFilter: e.target.value })}
         >
           <option value="all">All photos</option>
           <option value="missing">Missing photos</option>
@@ -792,8 +842,8 @@ export default function BulkPhotoUpload() {
         <input
           className="field-input text-sm"
           placeholder="Search slip, vehicle, last 4…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
         />
       </div>
 
@@ -926,7 +976,7 @@ export default function BulkPhotoUpload() {
                   <td className="p-3 whitespace-nowrap">
                     {row.slip_number ? (
                       <Link
-                        to={`/reports/${encodeURIComponent(row.slip_number)}/edit`}
+                        to={reportEditPath(row.slip_number, { returnTo: listReturnTo })}
                         className="text-brand-400 hover:underline text-xs"
                       >
                         Edit

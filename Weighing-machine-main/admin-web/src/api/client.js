@@ -92,14 +92,25 @@ async function fetchPdfBlob(path) {
 }
 
 function saveBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
+  // Ensure a concrete downloadable type — some browsers skip untitled blobs.
+  const typed =
+    blob instanceof Blob && blob.type
+      ? blob
+      : new Blob([blob], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(typed);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename || 'download';
+  a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  // Revoking immediately cancels large downloads (e.g. multi-PDF zips) before
+  // the browser has started reading the blob URL.
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 2500);
 }
 
 async function downloadPdfBlob(path, filename) {

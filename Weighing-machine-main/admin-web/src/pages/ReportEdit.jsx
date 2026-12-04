@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { reportsListPath } from '../lib/reportsListState.js';
+import { editBackLabel, editBackPath } from '../lib/reportsListState.js';
 import { api } from '../api/client.js';
 import { fmtDate, fmtKg, toDatetimeLocalValue } from '../lib/format.js';
 import blankPhotoUrl from '../assets/blank-photo.png';
@@ -73,7 +73,8 @@ export default function ReportEdit() {
   const { slip } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const reportsBackTo = reportsListPath(searchParams);
+  const backTo = editBackPath(searchParams);
+  const backLabel = editBackLabel(backTo);
   const [report, setReport] = useState(null);
   const [form, setForm] = useState({});
   const [photos, setPhotos] = useState({});
@@ -202,8 +203,38 @@ export default function ReportEdit() {
 
       const result = await api.editReport(slip, payload);
       const savedSlip = result.slip_number || form.slip_number || slip;
+      setPhotos({});
+      setPreviews((prev) => {
+        Object.values(prev).forEach((url) => {
+          if (url) URL.revokeObjectURL(url);
+        });
+        return {};
+      });
+      // Reload so optimistic mirror photo keys show immediately (admin does not
+      // need to wait for the weighbridge PC). PDF on the PC still regenerates after sync.
+      try {
+        const refreshed = await api.getReport(savedSlip);
+        const r = refreshed.report;
+        if (r) {
+          setReport(r);
+          setForm({
+            slip_number: r.slip_number || savedSlip,
+            truck_number: r.truck_number || '',
+            gross_weight: r.gross_weight ?? '',
+            tare_weight: r.tare_weight ?? '',
+            timestamp_in: toDatetimeLocalValue(r.timestamp_in),
+            timestamp_out: toDatetimeLocalValue(r.timestamp_out),
+            material: r.material || '',
+            customer_name: r.customer_name || '',
+            destination: r.destination || '',
+            operator_name: r.operator_name || '',
+          });
+        }
+      } catch {
+        // Keep the form values if refresh fails; save already succeeded.
+      }
       setMessage(
-        `Edit queued for weighbridge PC (command ${result.command?.id?.slice(0, 8)}…). Status: ${result.command?.status}. PDF will regenerate on the PC after sync.`,
+        `Saved on admin${photoS3Keys.length ? ' (photos updated)' : ''}. Queued for weighbridge PC (command ${result.command?.id?.slice(0, 8)}…). Status: ${result.command?.status}. PDF regenerates on the PC after sync.`,
       );
       if (savedSlip && savedSlip !== slip) {
         navigate(`/reports/${encodeURIComponent(savedSlip)}/edit${searchParams.toString() ? `?${searchParams.toString()}` : ''}`, { replace: true });
@@ -224,7 +255,7 @@ export default function ReportEdit() {
     try {
       const result = await api.deleteReport(slip);
       setMessage(`Delete queued (command ${result.command?.id?.slice(0, 8)}…)`);
-      setTimeout(() => navigate(reportsBackTo), 1500);
+      setTimeout(() => navigate(backTo), 1500);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -283,8 +314,8 @@ export default function ReportEdit() {
     return (
       <div>
         <p className="text-red-400">{error}</p>
-        <Link to={reportsBackTo} className="text-brand-400 text-sm mt-2 inline-block">
-          Back to reports
+        <Link to={backTo} className="text-brand-400 text-sm mt-2 inline-block">
+          {backLabel.replace(/^←\s*/, 'Back to ')}
         </Link>
       </div>
     );
@@ -296,8 +327,8 @@ export default function ReportEdit() {
     <div className="space-y-4 max-w-3xl">
       <div className="flex items-center justify-between">
         <div>
-          <Link to={reportsBackTo} className="text-xs text-brand-400 hover:underline">
-            ← Reports
+          <Link to={backTo} className="text-xs text-brand-400 hover:underline">
+            {backLabel}
           </Link>
           <h2 className="text-xl font-semibold mt-1">Edit report {slip}</h2>
           <p className="text-sm text-slate-400">

@@ -1,6 +1,9 @@
 /**
  * Reports list filters live in the URL so Edit → Back restores them,
  * while a sidebar click on /reports (no query) returns to defaults.
+ *
+ * Edit pages may also carry `returnTo` (a same-app path) so Back returns
+ * to Bulk Photos / Remote trips / etc. instead of always landing on Reports.
  */
 
 export const REPORTS_FILTER_DEFAULTS = {
@@ -13,10 +16,61 @@ export const REPORTS_FILTER_DEFAULTS = {
   page: 0,
 };
 
+export const EDIT_RETURN_TO_PARAM = 'returnTo';
+
 function readSearchParams(search) {
   if (search instanceof URLSearchParams) return search;
   const text = String(search || '');
   return new URLSearchParams(text.startsWith('?') ? text.slice(1) : text);
+}
+
+/** Same-app relative path only — blocks open redirects. */
+export function safeAppPath(value) {
+  const text = String(value || '').trim();
+  if (!text.startsWith('/') || text.startsWith('//')) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return null;
+  // Restrict return targets to known admin sections (path only, query allowed).
+  const pathOnly = text.split(/[?#]/)[0];
+  const allowed =
+    pathOnly === '/reports' ||
+    pathOnly === '/bulk-photos' ||
+    pathOnly === '/remote-trips' ||
+    pathOnly === '/plan-gaps' ||
+    pathOnly === '/plan-gaps/fill' ||
+    /^\/reports\/[^/]+\/edit$/.test(pathOnly);
+  if (!allowed) return null;
+  return text;
+}
+
+/**
+ * Where Edit should send Back / post-delete navigation.
+ * Prefers `returnTo` when present; otherwise restores the Reports list filters.
+ */
+export function editBackPath(searchOrParams) {
+  const params = readSearchParams(searchOrParams);
+  const fromReturn = safeAppPath(params.get(EDIT_RETURN_TO_PARAM));
+  if (fromReturn) return fromReturn;
+  const cleaned = new URLSearchParams(params);
+  cleaned.delete(EDIT_RETURN_TO_PARAM);
+  return reportsListPath(cleaned);
+}
+
+export function editBackLabel(path) {
+  const target = String(path || '');
+  if (target.startsWith('/bulk-photos')) return '← Bulk photos';
+  if (target.startsWith('/remote-trips')) return '← Remote trips';
+  if (target.startsWith('/plan-gaps')) return '← Plan gaps';
+  return '← Reports';
+}
+
+/** Build `/reports/:slip/edit?...` keeping optional list filters and a return path. */
+export function reportEditPath(slip, { listSearch = '', returnTo = '' } = {}) {
+  const params = readSearchParams(listSearch);
+  const safeReturn = safeAppPath(returnTo);
+  if (safeReturn) params.set(EDIT_RETURN_TO_PARAM, safeReturn);
+  else params.delete(EDIT_RETURN_TO_PARAM);
+  const qs = params.toString();
+  return `/reports/${encodeURIComponent(slip)}/edit${qs ? `?${qs}` : ''}`;
 }
 
 export function parseReportsSearch(search) {

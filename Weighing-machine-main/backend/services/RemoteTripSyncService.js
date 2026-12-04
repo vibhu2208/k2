@@ -280,12 +280,14 @@ function isS3ObjectKey(value) {
   return /^(remote-trips|sites)\//.test(key.replace(/\\/g, '/'));
 }
 
-async function downloadRemotePhotos(row, localTxnId, extraKeys = []) {
+async function downloadRemotePhotos(row, localTxnId, extraKeys = [], options = {}) {
+  const forceRefresh = !!options.forceRefresh;
   const date = toIso(row.timestamp_in || row.timestamp_out);
   const truckNumber = row.truck_number;
   const usedS3Keys = {};
   const paths = {};
   const jobs = [];
+  const refreshedCols = [];
 
   for (const slot of PHOTO_SLOTS) {
     const s3Key = row[slot.col];
@@ -298,12 +300,14 @@ async function downloadRemotePhotos(row, localTxnId, extraKeys = []) {
       vehicleNumber: truckNumber,
     });
     const key = String(s3Key).trim();
-    if (localPhotoExists(localPath)) {
+    // Default: keep existing local files. forceRefresh re-downloads so admin
+    // photo replacements (attachPhotos → synced_to_local=false) actually land.
+    if (localPhotoExists(localPath) && !forceRefresh) {
       paths[slot.col] = localPath;
       usedS3Keys[slot.col] = key;
       continue;
     }
-    jobs.push({ col: slot.col, s3Key: key, localPath });
+    jobs.push({ col: slot.col, s3Key: key, localPath, replacing: localPhotoExists(localPath) });
   }
 
   for (const s3Key of extraKeys || []) {
@@ -317,12 +321,17 @@ async function downloadRemotePhotos(row, localTxnId, extraKeys = []) {
       date,
       { vehicleNumber: truckNumber },
     );
-    if (localPhotoExists(localPath)) {
+    if (localPhotoExists(localPath) && !forceRefresh) {
       paths[inferred.col] = localPath;
       usedS3Keys[inferred.col] = s3Key;
       continue;
     }
-    jobs.push({ col: inferred.col, s3Key, localPath });
+    jobs.push({
+      col: inferred.col,
+      s3Key,
+      localPath,
+      replacing: localPhotoExists(localPath),
+    });
   }
 
   await runPool(jobs, PHOTO_DOWNLOAD_CONCURRENCY, async (job) => {
@@ -331,6 +340,7 @@ async function downloadRemotePhotos(row, localTxnId, extraKeys = []) {
       if (!saved) return;
       paths[job.col] = saved;
       usedS3Keys[job.col] = job.s3Key;
+      if (job.replacing || forceRefresh) refreshedCols.push(job.col);
     } catch (err) {
       logger.warn('Remote trip photo download failed', {
         s3Key: job.s3Key,
@@ -359,7 +369,12 @@ async function downloadRemotePhotos(row, localTxnId, extraKeys = []) {
     }
   }
 
-  return { ...paths, report_path: reportPath, _s3Keys: usedS3Keys };
+  return {
+    ...paths,
+    report_path: reportPath,
+    _s3Keys: usedS3Keys,
+    _refreshed: refreshedCols.length,
+  };
 }
 
 function assertPhotosReady(row, photoPaths) {
@@ -422,8 +437,9 @@ async function drainMirrorPushes() {
   }
 }
 
-function applyLocalPhotoUpdates(txn, photoPaths) {
+function applyLocalPhotoUpdates(txn, photoPaths, options = {}) {
   if (!txn?.id) return { updated: false };
+  const replaceExisting = !!options.replaceExisting;
   const vehicleType = resolveVehicleType(
     { vehicle_type: txn.vehicle?.vehicle_type || txn.vehicle_type },
     txn,
@@ -436,7 +452,8 @@ function applyLocalPhotoUpdates(txn, photoPaths) {
     for (const slot of PHOTO_SLOTS.filter((item) => item.pass === pass)) {
       const nextPath = photoPaths[slot.col];
       if (!localPhotoExists(nextPath)) continue;
-      if (localPhotoExists(txn[slot.col])) continue;
+      // Fill-only by default; replaceExisting lets admin re-uploads overwrite.
+      if (localPhotoExists(txn[slot.col]) && !replaceExisting) continue;
       updates[slot.col] = nextPath;
       newSnapshots.push({
         id: slot.cam,
@@ -466,8 +483,30 @@ function applyLocalPhotoUpdates(txn, photoPaths) {
   return { updated: true, updates };
 }
 
+function needsForcedPhotoRefresh(row, localTxn) {
+  if (!localTxn?.id) return false;
+  const date = toIso(row.timestamp_in || localTxn.timestamp_in || row.timestamp_out || localTxn.timestamp_out);
+  const truckNumber = localTxn.truck_number || row.truck_number;
+  for (const slot of PHOTO_SLOTS) {
+    const key = row[slot.col];
+    if (!isS3ObjectKey(key)) continue;
+    const localPath = getCameraImagePath(localTxn.id, slot.cam, slot.pass, date, {
+      vehicleNumber: truckNumber,
+    });
+    // Force only when the remote has an S3 key but the local file is missing.
+    // Explicit options.forcePhotoRefresh still overrides for true replacements.
+    if (!localPhotoExists(localPath) && !localPhotoExists(localTxn[slot.col])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function syncImportedTripPhotos(row, localTxn, options = {}) {
   if (!localTxn?.id) return { updated: false, reason: 'no_local' };
+  // Default fill-only. Opt-in force refresh for admin replacements / missing locals.
+  const forcePhotoRefresh =
+    options.forcePhotoRefresh === true || needsForcedPhotoRefresh(row, localTxn);
   const extraKeys = await collectCandidateS3Keys({
     ...row,
     slip_number: row.slip_number || localTxn.slip_number,
@@ -479,10 +518,17 @@ async function syncImportedTripPhotos(row, localTxn, options = {}) {
     { ...localTxn, ...row, truck_number: localTxn.truck_number || row.truck_number },
     localTxn.id,
     extraKeys,
+    { forceRefresh: forcePhotoRefresh },
   );
-  const applied = applyLocalPhotoUpdates(localTxn, photoPaths);
+  const applied = applyLocalPhotoUpdates(localTxn, photoPaths, {
+    replaceExisting: forcePhotoRefresh,
+  });
+  const photosRefreshed = Number(photoPaths._refreshed || 0) > 0;
   let regenerated = false;
-  if ((applied.updated || options.forceRegen) && options.regeneratePdf !== false) {
+  if (
+    (applied.updated || photosRefreshed || options.forceRegen) &&
+    options.regeneratePdf !== false
+  ) {
     try {
       const ReportService = require('./ReportService');
       const regen = await ReportService.regenerateTripPDF(localTxn.id);
@@ -500,15 +546,21 @@ async function syncImportedTripPhotos(row, localTxn, options = {}) {
       });
     }
   }
-  if (applied.updated || regenerated || Object.keys(photoPaths._s3Keys || {}).length) {
+  if (
+    applied.updated ||
+    photosRefreshed ||
+    regenerated ||
+    Object.keys(photoPaths._s3Keys || {}).length
+  ) {
     enqueueMirrorPush(localTxn.id);
   }
   return {
-    updated: applied.updated,
+    updated: applied.updated || photosRefreshed,
     regenerated,
     localPaths: photoPaths,
     s3Keys: photoPaths._s3Keys || {},
     s3KeysTried: extraKeys,
+    refreshed: Number(photoPaths._refreshed || 0),
   };
 }
 
@@ -655,6 +707,9 @@ async function processRemoteRow(row, attempt = 0) {
     const photoSync = await syncImportedTripPhotos(row, alreadyImported, {
       regeneratePdf: !isOpenRemoteRow(row),
       forceRegen: currentCompany !== desiredCompany,
+      // Re-queue after attachPhotos: overwrite locals when remote S3 keys exist.
+      // Without this, already-imported trips keep stale camera files forever.
+      forcePhotoRefresh: PHOTO_SLOTS.some((slot) => isS3ObjectKey(row[slot.col])),
     });
     assertPhotosReady(row, photoSync.localPaths);
     const marked = await markRemoteTripSynced(remoteId, alreadyImported.id, {
