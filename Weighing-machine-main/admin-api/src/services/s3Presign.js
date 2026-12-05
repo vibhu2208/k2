@@ -2,6 +2,7 @@
 
 const {
   S3Client,
+  CopyObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
@@ -74,6 +75,26 @@ async function putObject(key, body, contentType = 'image/jpeg') {
     }),
   );
   return key;
+}
+
+async function copyObject(sourceKey, destKey, contentType = 'image/jpeg') {
+  if (!isConfigured()) throw new Error('S3 not configured');
+  const bucket = getBucket();
+  const src = String(sourceKey || '')
+    .replace(/^\/+/, '')
+    .split('/')
+    .map(encodeURIComponent)
+    .join('/');
+  await getClient().send(
+    new CopyObjectCommand({
+      Bucket: bucket,
+      CopySource: `${bucket}/${src}`,
+      Key: destKey,
+      ContentType: contentType,
+      MetadataDirective: 'REPLACE',
+    }),
+  );
+  return destKey;
 }
 
 async function getObjectBuffer(key) {
@@ -157,6 +178,7 @@ module.exports = {
   listKeys,
   inferPhotoFieldFromKey,
   putObject,
+  copyObject,
   getObjectBuffer,
   mirrorPhotoKey,
   mirrorReportKey,

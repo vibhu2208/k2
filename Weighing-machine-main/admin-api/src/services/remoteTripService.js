@@ -1158,23 +1158,17 @@ async function reconcileRemoteTripsFromMirror(
           timestamp_in = COALESCE($13, timestamp_in),
           timestamp_out = COALESCE($14, timestamp_out),
           local_id = COALESCE($15, local_id),
-          -- Never clobber admin/bulk photo keys with stale mirror keys.
-          -- Mirror only fills empty slots; attachPhotos owns replacements.
-          arrival_photo_1 = COALESCE(arrival_photo_1, $16),
-          arrival_photo_2 = COALESCE(arrival_photo_2, $17),
-          arrival_photo_3 = COALESCE(arrival_photo_3, $18),
-          departure_photo_1 = COALESCE(departure_photo_1, $19),
-          departure_photo_2 = COALESCE(departure_photo_2, $20),
-          departure_photo_3 = COALESCE(departure_photo_3, $21),
-          report_s3_key = COALESCE(report_s3_key, $22),
+          -- Photos are owned by attachPhotos / weighbridge camera capture — never
+          -- rewrite them from mirror (that was reverting bulk uploads).
+          report_s3_key = COALESCE(report_s3_key, $16),
           ticket_status = CASE
-            WHEN $23 = 'CLOSED' THEN 'CLOSED'
+            WHEN $17 = 'CLOSED' THEN 'CLOSED'
             WHEN ticket_status = 'CLOSED' THEN ticket_status
-            ELSE COALESCE(NULLIF($23, ''), ticket_status)
+            ELSE COALESCE(NULLIF($17, ''), ticket_status)
           END,
           mcg_status = CASE
-            WHEN $23 = 'CLOSED' AND ticket_status = 'OPEN' AND NULLIF($24, '') IS NOT NULL
-            THEN $24
+            WHEN $17 = 'CLOSED' AND ticket_status = 'OPEN' AND NULLIF($18, '') IS NOT NULL
+            THEN $18
             ELSE mcg_status
           END
          WHERE id = $1`,
@@ -1199,12 +1193,6 @@ async function reconcileRemoteTripsFromMirror(
             : rt.local_id && rt.local_id !== rt.id
               ? rt.local_id
               : mirror.local_id || rt.local_id || null,
-          mirror.arrival_photo_1 || null,
-          mirror.arrival_photo_2 || null,
-          mirror.arrival_photo_3 || null,
-          mirror.departure_photo_1 || null,
-          mirror.departure_photo_2 || null,
-          mirror.departure_photo_3 || null,
           mirror.report_s3_key || null,
           mirror.ticket_status || null,
           mirror.mcg_status || null,
@@ -1348,6 +1336,48 @@ async function getRemoteTrip(queryFn, id) {
   return res.rows[0] || null;
 }
 
+async function mirrorPhotoContentFromAdminKeys(slip, updates, siteId = getSiteId()) {
+  const { isConfigured, copyObject, mirrorPhotoKey } = require('./s3Presign');
+  const { siteIdAliases } = require('../siteId');
+  if (!isConfigured() || !slip || !updates || !Object.keys(updates).length) return;
+
+  const jobs = [];
+  for (const [col, sourceKey] of Object.entries(updates)) {
+    const match = String(col).match(/^(arrival|departure)_photo_([1-3])$/);
+    if (!match || !sourceKey) continue;
+    const pass = match[1];
+    const slot = Number(match[2]);
+    for (const sid of siteIdAliases(siteId)) {
+      const destKey = mirrorPhotoKey(sid, slip, slot, pass);
+      if (destKey === sourceKey) continue;
+      jobs.push(
+        copyObject(sourceKey, destKey).catch((err) => {
+          console.warn('[remoteTrip] mirror photo copy failed', {
+            slip,
+            sourceKey,
+            destKey,
+            message: err.message,
+          });
+        }),
+      );
+    }
+  }
+  if (jobs.length) await Promise.all(jobs);
+}
+
+async function forceMirrorPhotoKeys(queryFn, trip, updates, siteId = getSiteId()) {
+  if (!trip?.slip_number || !updates || !Object.keys(updates).length) return;
+  const cols = Object.keys(updates);
+  const sets = cols.map((col, i) => `${col} = $${i + 3}`);
+  sets.push('updated_at = now()');
+  await queryFn(
+    `UPDATE transactions_mirror
+     SET ${sets.join(', ')}
+     WHERE site_id = $1 AND UPPER(slip_number) = UPPER($2)`,
+    [siteId, trip.slip_number, ...cols.map((col) => updates[col])],
+  );
+}
+
 async function attachPhotos(queryFn, id, photoS3Keys = []) {
   const row = await getRemoteTrip(queryFn, id);
   if (!row) throw new Error('Remote trip not found');
@@ -1392,6 +1422,17 @@ async function attachPhotos(queryFn, id, photoS3Keys = []) {
       await upsertMirrorFromRemoteTrip(queryFn, trip);
     } catch (err) {
       console.warn('[remoteTrip] mirror upsert on photos failed', err.message);
+    }
+    // Force mirror DB keys + overwrite sites/mirror S3 objects so PC push cannot
+    // visually restore stale camera files via fixed sites/... keys.
+    try {
+      const photoOnly = Object.fromEntries(
+        Object.entries(updates).filter(([col]) => /^(arrival|departure)_photo_[1-3]$/.test(col)),
+      );
+      await forceMirrorPhotoKeys(queryFn, trip, photoOnly);
+      await mirrorPhotoContentFromAdminKeys(trip.slip_number, photoOnly);
+    } catch (err) {
+      console.warn('[remoteTrip] mirror photo force/copy failed', err.message);
     }
     if (!isHeldUntilOutTime(trip)) {
       // Re-notify weighbridge (INSERT trigger already fired; photos often arrive after).
