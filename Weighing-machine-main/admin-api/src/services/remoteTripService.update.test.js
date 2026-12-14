@@ -18,6 +18,8 @@ function mockQuery(initial) {
       return {
         rows: [
           { column_name: 'release_at', is_nullable: 'YES' },
+          { column_name: 'hold_until_push', is_nullable: 'NO' },
+          { column_name: 'sync_released_at', is_nullable: 'YES' },
           { column_name: 'ticket_status', is_nullable: 'NO' },
           { column_name: 'tare_weight', is_nullable: 'YES' },
           { column_name: 'gross_weight', is_nullable: 'YES' },
@@ -51,6 +53,7 @@ function mockQuery(initial) {
         release_at: params[17],
         synced_at: params[18],
         mcg_status: params[19],
+        hold_until_push: params[20],
       };
       return { rows: [current] };
     }
@@ -176,6 +179,66 @@ test('update keeps Pending trips editable without PC edit command', async () => 
 
   assert.equal(out.trip.tare_weight, 12500);
   assert.equal(out.trip.synced_to_local, false);
+  assert.equal(out.needsLocalEdit, false);
+});
+
+test('update keeps manual hold_until_push until explicit push', async () => {
+  const pastIn = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const pastOut = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  const { queryFn } = mockQuery({
+    id: 'rt-hold',
+    slip_number: 'WB1279',
+    truck_number: 'HR38AL4444',
+    vehicle_type: 'HYWA',
+    ticket_status: 'CLOSED',
+    status: 'captured',
+    material: 'RDF',
+    customer_name: 'MCG',
+    destination: 'PALI',
+    operator_name: 'MANISH',
+    tare_weight: 12000,
+    gross_weight: 28000,
+    timestamp_in: pastIn,
+    timestamp_out: pastOut,
+    synced_to_local: true,
+    release_at: null,
+    synced_at: null,
+    local_id: null,
+    mcg_status: 'waiting',
+    hold_until_push: true,
+    rfid_tag: null,
+    transporter: null,
+    arrival_photo_1: null,
+    arrival_photo_2: null,
+    arrival_photo_3: null,
+    departure_photo_1: null,
+    departure_photo_2: null,
+    departure_photo_3: null,
+  });
+
+  const out = await updateRemoteTrip(
+    queryFn,
+    'rt-hold',
+    {
+      truck_number: 'HR38AL5555',
+      customer_name: 'MCG',
+      destination: 'PALI',
+      material: 'RDF',
+      operator_name: 'MANISH',
+      vehicle_type: 'HYWA',
+      ticket_status: 'CLOSED',
+      tare_weight: 12100,
+      gross_weight: 28100,
+      timestamp_in: pastIn,
+      timestamp_out: pastOut,
+    },
+    { lists: LISTS, siteId: 'WB-04' },
+  );
+
+  assert.equal(out.trip.truck_number, 'HR38AL5555');
+  assert.equal(out.trip.synced_to_local, true);
+  assert.equal(out.trip.hold_until_push, true);
+  assert.equal(out.trip.mcg_status, 'waiting');
   assert.equal(out.needsLocalEdit, false);
 });
 

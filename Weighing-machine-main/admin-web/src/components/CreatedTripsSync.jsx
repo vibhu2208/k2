@@ -11,6 +11,7 @@ function isOpen(row) {
 }
 
 function isWaiting(row) {
+  if (row?.hold_until_push) return true;
   return Boolean(row.release_at) && new Date(row.release_at).getTime() > Date.now();
 }
 
@@ -87,8 +88,8 @@ export default function CreatedTripsSync({ highlightIds = [], refreshKey = 0 }) 
         <div>
           <h3 className="text-sm font-medium text-slate-200">Created trips and PC sync</h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Latest remote trips and when the weighbridge PC imported each one. Trips with a future
-            close time show Waiting until then. Auto-refreshes every 30s
+            Latest remote trips and when the weighbridge PC imported each one. Held trips show
+            Waiting until Push/Sync from Bulk Photos. Auto-refreshes every 30s
             {updatedAt ? ` · updated ${updatedAt.toLocaleTimeString('en-IN')}` : ''}.
           </p>
         </div>
@@ -161,7 +162,9 @@ export default function CreatedTripsSync({ highlightIds = [], refreshKey = 0 }) 
                     <Badge tone={state.tone}>{state.label}</Badge>
                     {isWaiting(row) && (
                       <div className="text-xs text-slate-500 mt-1 whitespace-nowrap">
-                        until {fmtDate(row.release_at)}
+                        {row.hold_until_push
+                          ? 'held — push to sync'
+                          : `until ${fmtDate(row.release_at)}`}
                       </div>
                     )}
                     {state.label === 'Synced' && (

@@ -97,7 +97,14 @@ async function withRateLimitRetry(fn, { tries = 6, baseMs = 1200 } = {}) {
 }
 
 function isWaiting(row) {
+  if (row?.hold_until_push) return true;
   return Boolean(row.release_at) && new Date(row.release_at).getTime() > Date.now();
+}
+
+/** Trips still held on admin and not yet visible on the on-prem PC. */
+function isPushable(row) {
+  if (!row?.id || row.local_id) return false;
+  return isWaiting(row);
 }
 
 function syncState(row) {
@@ -238,6 +245,8 @@ export default function BulkPhotoUpload() {
   const [photoMapping, setPhotoMapping] = useState(loadPhotoMapping);
   const [configOpen, setConfigOpen] = useState(false);
   const [draftMapping, setDraftMapping] = useState(loadPhotoMapping);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [pushBusy, setPushBusy] = useState(false);
   const listReturnTo = bulkPhotosListPath(filters);
 
   function updateFilters(patch) {
@@ -349,6 +358,27 @@ export default function BulkPhotoUpload() {
       return true;
     });
   }, [rows, vehicle, operator, ticketStatus, syncFilter, photoFilter, search]);
+
+  const pushableRows = useMemo(() => filteredRows.filter(isPushable), [filteredRows]);
+  const pushableIdSet = useMemo(
+    () => new Set(pushableRows.map((r) => r.id)),
+    [pushableRows],
+  );
+  const selectedPushableIds = useMemo(
+    () => [...selectedIds].filter((id) => pushableIdSet.has(id)),
+    [selectedIds, pushableIdSet],
+  );
+  const allPushableSelected =
+    pushableRows.length > 0 && selectedPushableIds.length === pushableRows.length;
+
+  // Drop selections that left the current list (filter/date change or after push).
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (!prev.size) return prev;
+      const next = new Set([...prev].filter((id) => pushableIdSet.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [pushableIdSet]);
 
   const assignments = useMemo(
     () => buildPhotoAssignments(files, rows, overrides),
@@ -546,7 +576,7 @@ export default function BulkPhotoUpload() {
   }
 
   async function uploadAll() {
-    if (!ready.length || busy) return;
+    if (!ready.length || busy || pushBusy) return;
     if (
       !window.confirm(
         `Upload ${ready.length} photo(s) onto ${tripIds.length} remote trip(s) across ${selectedDates.length} selected date(s)? Existing camera slots will be replaced.`,
@@ -708,9 +738,55 @@ export default function BulkPhotoUpload() {
     });
   }
 
+  function toggleSelect(id, checked) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAllPushable(checked) {
+    setSelectedIds(() => {
+      if (!checked) return new Set();
+      return new Set(pushableRows.map((r) => r.id));
+    });
+  }
+
+  async function pushVehicles(ids, { label } = {}) {
+    const unique = [...new Set((ids || []).filter(Boolean))];
+    if (!unique.length || pushBusy || busy || zipBusy || bulkImagesBusy) return;
+    const ok = window.confirm(
+      `Push/Sync ${unique.length} vehicle${unique.length === 1 ? '' : 's'} to the on-prem weighbridge?\n\n` +
+        'Selected slips become visible on the PC after its next pull.',
+    );
+    if (!ok) return;
+
+    setPushBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const data = await api.pushRemoteTrips(unique);
+      const pushed = data.summary?.pushed ?? data.pushed?.length ?? 0;
+      const skipped = data.summary?.skipped ?? data.skipped?.length ?? 0;
+      setSelectedIds(new Set());
+      await load();
+      setMessage(
+        skipped
+          ? `Pushed ${pushed} of ${unique.length} slip(s)${label ? ` (${label})` : ''}. ${skipped} skipped (already synced or not held).`
+          : `Pushed ${pushed} slip(s) to the weighbridge${label ? ` (${label})` : ''}.`,
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
   async function createImagesForAll() {
     const trips = filteredRows.filter((row) => row?.id);
-    if (!trips.length || bulkImagesBusy || busy || zipBusy || imageBusyId) return;
+    if (!trips.length || bulkImagesBusy || busy || zipBusy || imageBusyId || pushBusy) return;
     const cameraCalls = trips.length * 4;
     const ok = window.confirm(
       `Create images for all ${trips.length} vehicle${trips.length === 1 ? '' : 's'} in this list?\n\n` +
@@ -796,7 +872,10 @@ export default function BulkPhotoUpload() {
           name: row.slip_number,
         }));
         try {
-          const blob = await api.fetchRemoteTripPdfBlob(row.id, { print: 'gross' });
+          const blob = await withRateLimitRetry(
+            () => api.fetchRemoteTripPdfBlob(row.id, { print: 'gross' }),
+            { tries: 12, baseMs: 2000 },
+          );
           const baseFilename = reportPdfFilename(
             row.truck_number,
             row.timestamp_out || row.timestamp_in,
@@ -920,6 +999,7 @@ export default function BulkPhotoUpload() {
             busy ||
             zipBusy ||
             bulkImagesBusy ||
+            pushBusy ||
             Boolean(imageBusyId)
           }
           onClick={createImagesForAll}
@@ -929,9 +1009,48 @@ export default function BulkPhotoUpload() {
             ? `Creating images… ${progress?.done ?? 0}/${progress?.total ?? filteredRows.length}`
             : `Create images for all (${filteredRows.length})`}
         </button>
+        <button
+          type="button"
+          className="btn-primary text-xs"
+          disabled={
+            !selectedPushableIds.length ||
+            busy ||
+            zipBusy ||
+            bulkImagesBusy ||
+            pushBusy ||
+            Boolean(imageBusyId)
+          }
+          onClick={() => pushVehicles(selectedPushableIds, { label: 'selected' })}
+          title="Push only the checked Waiting slips to the on-prem weighbridge"
+        >
+          {pushBusy
+            ? 'Pushing…'
+            : `Push/Sync vehicles (${selectedPushableIds.length})`}
+        </button>
+        <button
+          type="button"
+          className="btn-ghost text-xs"
+          disabled={
+            !pushableRows.length ||
+            busy ||
+            zipBusy ||
+            bulkImagesBusy ||
+            pushBusy ||
+            Boolean(imageBusyId)
+          }
+          onClick={() =>
+            pushVehicles(
+              pushableRows.map((r) => r.id),
+              { label: 'all waiting in list' },
+            )
+          }
+          title="Push every Waiting slip in the current filtered list"
+        >
+          Sync all ({pushableRows.length})
+        </button>
         <span className="text-xs text-slate-500">
           {filteredRows.length} of {rows.length} trip{rows.length === 1 ? '' : 's'} ·{' '}
-          {selectedDatesLabel(selectedDates)}
+          {pushableRows.length} waiting · {selectedDatesLabel(selectedDates)}
         </span>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -1013,6 +1132,21 @@ export default function BulkPhotoUpload() {
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-slate-400 border-b border-slate-800">
+              <th className="p-3 w-10">
+                <input
+                  type="checkbox"
+                  className="align-middle"
+                  checked={allPushableSelected}
+                  disabled={!pushableRows.length || pushBusy}
+                  onChange={(e) => toggleSelectAllPushable(e.target.checked)}
+                  title={
+                    pushableRows.length
+                      ? 'Select all waiting slips in this list'
+                      : 'No waiting slips to select'
+                  }
+                  aria-label="Select all waiting slips"
+                />
+              </th>
               <th className="p-3">Slip</th>
               <th className="p-3">Vehicle</th>
               <th className="p-3">Operator</th>
@@ -1028,8 +1162,25 @@ export default function BulkPhotoUpload() {
               const slots = expectedPhotoSlots(row);
               const filled = filledPhotoCount(row);
               const sync = syncState(row);
+              const canPush = isPushable(row);
+              const checked = selectedIds.has(row.id);
               return (
                 <tr key={row.id} className="border-b border-slate-800/60 align-top">
+                  <td className="p-3">
+                    <input
+                      type="checkbox"
+                      className="align-middle"
+                      checked={checked}
+                      disabled={!canPush || pushBusy}
+                      onChange={(e) => toggleSelect(row.id, e.target.checked)}
+                      title={
+                        canPush
+                          ? `Select ${row.slip_number} for Push/Sync`
+                          : 'Only waiting slips can be pushed'
+                      }
+                      aria-label={`Select ${row.slip_number || row.id}`}
+                    />
+                  </td>
                   <td className="p-3 font-mono text-xs whitespace-nowrap">
                     {row.slip_number}
                     <div className="text-slate-500 mt-1">
@@ -1054,7 +1205,9 @@ export default function BulkPhotoUpload() {
                     <Badge tone={sync.tone}>{sync.label}</Badge>
                     {isWaiting(row) && (
                       <div className="text-[11px] text-slate-500 mt-1 whitespace-nowrap">
-                        until {fmtDate(row.release_at)}
+                        {row.hold_until_push
+                          ? 'held — push to sync'
+                          : `until ${fmtDate(row.release_at)}`}
                       </div>
                     )}
                     {row.synced_at && !isWaiting(row) && (
@@ -1064,7 +1217,7 @@ export default function BulkPhotoUpload() {
                     )}
                     <RemoveRemoteTripButton
                       tripId={row.id}
-                      disabled={busy || Boolean(imageBusyId)}
+                      disabled={busy || pushBusy || Boolean(imageBusyId)}
                       onDone={load}
                       onError={(err) => setError(err.message)}
                     />
@@ -1074,6 +1227,7 @@ export default function BulkPhotoUpload() {
                       trip={row}
                       disabled={
                         busy ||
+                        pushBusy ||
                         bulkImagesBusy ||
                         (Boolean(imageBusyId) && imageBusyId !== row.id)
                       }
@@ -1150,7 +1304,7 @@ export default function BulkPhotoUpload() {
             })}
             {!loading && filteredRows.length === 0 && (
               <tr>
-                <td colSpan={8} className="p-6 text-center text-slate-500">
+                <td colSpan={9} className="p-6 text-center text-slate-500">
                   No remote trips for {selectedDatesLabel(selectedDates)}
                   {rows.length ? ' with these filters' : ''}.{' '}
                   <Link to="/plan-gaps/fill" className="text-brand-300 hover:underline">

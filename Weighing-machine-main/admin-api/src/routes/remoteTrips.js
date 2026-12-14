@@ -8,7 +8,7 @@ const rateLimit = require('express-rate-limit');
 
 const pdfLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: Number(process.env.PDF_RATE_LIMIT_PER_MIN) || 20,
+  max: Number(process.env.PDF_RATE_LIMIT_PER_MIN) || 200,
   standardHeaders: true,
   legacyHeaders: false,
   message: { ok: false, error: 'Too many PDF requests — slow down' },
@@ -21,6 +21,14 @@ const generatePhotoLimiter = rateLimit({
   legacyHeaders: false,
   message: { ok: false, error: 'Too many image generation requests — slow down' },
 });
+
+const pushLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: Number(process.env.PUSH_REMOTE_TRIPS_RATE_LIMIT_PER_MIN) || 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, error: 'Too many push/sync requests — slow down' },
+});
 const {
   createRemoteTrip,
   updateRemoteTrip,
@@ -29,6 +37,7 @@ const {
   getRemoteTrip,
   attachPhotos,
   resyncRemoteTrip,
+  pushRemoteTrips,
   cancelRemoteTrip,
   deleteRemoteTrip,
 } = require('../services/remoteTripService');
@@ -166,6 +175,18 @@ router.post('/bulk', requireRole('admin'), async (req, res) => {
     return res.json({ ok: true, ...result });
   } catch (err) {
     return res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+/** Release held trips so the on-prem weighbridge can import them. */
+router.post('/push', requireRole('admin'), pushLimiter, async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const result = await pushRemoteTrips(query, ids);
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    const status = err.status || 400;
+    return res.status(status).json({ ok: false, error: err.message });
   }
 });
 

@@ -66,5 +66,5 @@ test('resync rejects waiting trip', async () => {
     synced_to_local: true,
     release_at: new Date(Date.now() + 60_000).toISOString(),
   });
-  await assert.rejects(() => resyncRemoteTrip(queryFn, 'rt-3'), /waiting/i);
+  await assert.rejects(() => resyncRemoteTrip(queryFn, 'rt-3'), /held|push\/sync|waiting/i);
 });

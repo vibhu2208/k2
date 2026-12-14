@@ -28,7 +28,7 @@ const rateLimit = require('express-rate-limit');
 
 const pdfLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: Number(process.env.PDF_RATE_LIMIT_PER_MIN) || 20,
+  max: Number(process.env.PDF_RATE_LIMIT_PER_MIN) || 200,
   standardHeaders: true,
   legacyHeaders: false,
   message: { ok: false, error: 'Too many PDF requests — slow down' },

@@ -20,6 +20,25 @@ const PHOTO_FIELDS = [
 ];
 
 /**
+ * attachPhotos owns replacements. Prefer admin remote-trips/ keys over stale
+ * sites/mirror camera keys the weighbridge keeps re-pushing.
+ */
+function preferRemotePhotoKey(mirrorKey, remoteKey) {
+  if (!remoteKey) return mirrorKey || null;
+  if (!mirrorKey) return remoteKey;
+  if (
+    String(remoteKey).startsWith('remote-trips/') &&
+    String(mirrorKey).startsWith('sites/')
+  ) {
+    return remoteKey;
+  }
+  if (String(remoteKey).startsWith('remote-trips/') && remoteKey !== mirrorKey) {
+    return remoteKey;
+  }
+  return mirrorKey;
+}
+
+/**
  * Resolve usable S3 photo keys for a trip row.
  * Fills from remote_trips + S3 listings when mirror columns are empty or point
  * at missing objects — same logic the edit UI uses for previews.
@@ -39,7 +58,7 @@ async function hydratePhotoKeys(row) {
     const remoteRow = remote.rows[0];
     if (remoteRow) {
       for (const field of PHOTO_FIELDS) {
-        if (!out[field] && remoteRow[field]) out[field] = remoteRow[field];
+        out[field] = preferRemotePhotoKey(out[field], remoteRow[field]);
       }
       if (!out.report_s3_key && remoteRow.report_s3_key) {
         out.report_s3_key = remoteRow.report_s3_key;
@@ -118,6 +137,7 @@ async function attachMediaUrls(row, options = {}) {
 
 module.exports = {
   PHOTO_FIELDS,
+  preferRemotePhotoKey,
   hydratePhotoKeys,
   attachMediaUrls,
 };

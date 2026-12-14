@@ -104,7 +104,40 @@ async function buildMirrorPhotoKeys(txn, options = {}) {
     { col: 'departure_photo_2', pass: 'departure', slot: 2 },
     { col: 'departure_photo_3', pass: 'departure', slot: 3 },
   ];
+
+  // Admin bulk uploads live under remote-trips/... Mirror those keys and do
+  // not re-upload stale local camera files onto sites/... (that visually
+  // restored the original images after attachPhotos copied admin content).
+  let existing = null;
+  try {
+    const compact = String(siteId || '').replace(/\s+/g, '');
+    const spaced = compact.replace(/^(WB)-?(\d+)$/i, (_, p, n) => `${p.toUpperCase()} - ${n}`);
+    const aliases = [...new Set([siteId, compact, spaced].filter(Boolean))];
+    const res = await pg.query(
+      `SELECT arrival_photo_1, arrival_photo_2, arrival_photo_3,
+              departure_photo_1, departure_photo_2, departure_photo_3
+       FROM transactions_mirror
+       WHERE site_id = ANY($1::text[]) AND UPPER(slip_number) = UPPER($2)
+       ORDER BY
+         CASE WHEN arrival_photo_1 LIKE 'remote-trips/%' THEN 0 ELSE 1 END,
+         updated_at DESC NULLS LAST
+       LIMIT 1`,
+      [aliases, slip],
+    );
+    existing = res.rows[0] || null;
+  } catch (err) {
+    logger.warn('CloudAdminSync mirror photo lookup failed', {
+      slip,
+      message: err.message,
+    });
+  }
+
   for (const { col, pass, slot } of slots) {
+    const adminKey = existing?.[col];
+    if (adminKey && String(adminKey).startsWith('remote-trips/')) {
+      keys[col] = adminKey;
+      continue;
+    }
     if (!txn[col]) continue;
     const s3Key = S3Service.mirrorPhotoKey(siteId, slip, slot, pass);
     const uploaded = await uploadLocalFileIfExists(txn[col], s3Key, options);

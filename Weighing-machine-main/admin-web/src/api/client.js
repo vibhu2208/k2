@@ -343,6 +343,14 @@ export const api = {
     });
   },
 
+  /** Release held trips so the on-prem weighbridge can import them. */
+  pushRemoteTrips(ids) {
+    return request('/remote-trips/push', {
+      method: 'POST',
+      body: JSON.stringify({ ids: Array.isArray(ids) ? ids : [] }),
+    });
+  },
+
   deleteRemoteTrip(id) {
     return request(`/remote-trips/${encodeURIComponent(id)}`, {
       method: 'DELETE',

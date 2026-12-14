@@ -919,8 +919,9 @@ async function processRemoteRow(row, attempt = 0) {
 }
 
 async function loadPendingRows() {
-  const res = await pg.query(
-    `SELECT * FROM remote_trips
+  // Prefer hold_until_push / sync_released_at when admin-api has migrated them.
+  // Fall back to the legacy gate if those columns are not on this DB yet.
+  const baseWhere = `
      WHERE (
         synced_to_local = false
         OR (
@@ -931,12 +932,34 @@ async function loadPendingRows() {
           )
         )
       )
-      AND (timestamp_out IS NULL OR timestamp_out <= now())
-      AND (release_at IS NULL OR release_at <= now())
+      AND (release_at IS NULL OR release_at <= now())`;
+  const orderLimit = `
      ORDER BY timestamp_out ASC NULLS LAST, created_at ASC
-     LIMIT 50`,
-  );
-  return res.rows || [];
+     LIMIT 50`;
+
+  try {
+    const res = await pg.query(
+      `SELECT * FROM remote_trips
+       ${baseWhere}
+       AND COALESCE(hold_until_push, false) = false
+       AND (
+         timestamp_out IS NULL
+         OR timestamp_out <= now()
+         OR sync_released_at IS NOT NULL
+       )
+       ${orderLimit}`,
+    );
+    return res.rows || [];
+  } catch (err) {
+    if (!/hold_until_push|sync_released_at/i.test(String(err.message || ''))) throw err;
+    const res = await pg.query(
+      `SELECT * FROM remote_trips
+       ${baseWhere}
+       AND (timestamp_out IS NULL OR timestamp_out <= now())
+       ${orderLimit}`,
+    );
+    return res.rows || [];
+  }
 }
 
 function isBusy() {
