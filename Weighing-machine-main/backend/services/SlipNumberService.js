@@ -50,13 +50,16 @@ function getMaxLocalSlipNumeric() {
     .all();
   let max = 0;
   for (const row of rows) {
-    max = Math.max(max, parseSlipNumeric(row.slip_number));
+    const n = parseSlipNumeric(row.slip_number);
+    // Ignore WB9xxx park / remap slips so they cannot inflate next slip.
+    if (n > 0 && n < 9000) max = Math.max(max, n);
   }
   const counter = getDb()
     .prepare('SELECT current_value FROM slip_counter ORDER BY id LIMIT 1')
     .get();
   if (counter?.current_value != null) {
-    max = Math.max(max, Number(counter.current_value) || 0);
+    const c = Number(counter.current_value) || 0;
+    if (c > 0 && c < 9000) max = Math.max(max, c);
   }
   return max;
 }

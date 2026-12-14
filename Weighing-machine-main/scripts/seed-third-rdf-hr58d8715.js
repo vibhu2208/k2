@@ -56,7 +56,7 @@ const TRIP = {
   destination: 'GWAL PAHARI',
   material: 'RDF',
   operator_name: 'YATIN',
-  company: 'DCC',
+  company: 'MKG',
 };
 
 function parseSlipNumeric(slip) {

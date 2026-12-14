@@ -58,6 +58,18 @@ const SAVED_LIST_CHECKS = [
   { list: 'operators', label: 'operator', values: OPERATORS },
 ];
 const COMPLETE_LOCAL_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
+
+function fmtInOutDuration(inValue, outValue) {
+  if (!inValue || !outValue) return '—';
+  const ms = new Date(outValue).getTime() - new Date(inValue).getTime();
+  if (!Number.isFinite(ms)) return '—';
+  const totalSec = Math.round(Math.abs(ms) / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const text = h > 0 ? `${h}h ${m}m ${s}s` : m > 0 ? `${m}m ${s}s` : `${s}s`;
+  return ms < 0 ? `-${text}` : text;
+}
 const TARE_HISTORY_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -77,6 +89,8 @@ function emptyEntry() {
     weightWarning: '',
     operatorAuto: true,
     operatorNote: '',
+    /** Operator override for >1 min time-collision checks against neighbours / other fills. */
+    collisionApproved: false,
   };
 }
 
@@ -99,6 +113,7 @@ function asCancelled(entry) {
     timestamp_in: timestampIn,
     timestamp_out: timestampIn,
     timeWarnings: [],
+    collisionApproved: false,
   };
 }
 
@@ -418,8 +433,8 @@ function FillListsConfigModal({ open, vehicles, destinations, onClose, onSaved }
               Tag vehicles and destinations as RDF or Compost. Add or change one or two, then save —
               you do not have to update the rest. Fixed tare is optional. Compost can also take a net
               weight range (min–max kg). Those values are used only when weights are generated for
-              that vehicle. Arrival and departure cam 1 and cam 2 are the original frames used when
-              a remote trip creates images.
+              that vehicle. Arrival and departure cams 1–3 are the original frames used when a remote
+              trip creates images (cam 3 falls back to cam 1 if no cam 3 still is uploaded).
             </p>
           </div>
           <button type="button" className="btn-ghost shrink-0" onClick={onClose} disabled={saving}>
@@ -819,6 +834,7 @@ function applyTimes(entries, generated, rows) {
         timestamp_in: toDatetimeLocalValue(t.timestamp_in),
         timestamp_out: toDatetimeLocalValue(t.timestamp_out),
         timeWarnings: t.warnings,
+        collisionApproved: false,
       },
       rowById.get(id),
     );
@@ -1163,10 +1179,11 @@ export default function FillBlockedSlips() {
     for (const row of rows) {
       const entry = entries[row.id];
       if (!entry?.selected) continue;
+      const collisionMsgs = collisions[row.id] || [];
       const errs = [
         ...rowErrors(entry),
         ...(overlaps[row.id] || []),
-        ...(collisions[row.id] || []),
+        ...(entry.collisionApproved ? [] : collisionMsgs),
       ];
       if (errs.length) out[row.id] = errs;
     }
@@ -1183,9 +1200,31 @@ export default function FillBlockedSlips() {
   function updateInTime(row, value) {
     setEntries((prev) => ({
       ...prev,
-      [row.id]: withAutoOperator({ ...(prev[row.id] || emptyEntry()), timestamp_in: value }, row),
+      [row.id]: withAutoOperator(
+        {
+          ...(prev[row.id] || emptyEntry()),
+          timestamp_in: value,
+          collisionApproved: false,
+        },
+        row,
+      ),
     }));
     setResult(null);
+  }
+
+  function setCollisionApproved(id, approved) {
+    const collisionMsgs = collisions[id] || [];
+    if (approved) {
+      if (!collisionMsgs.length) return;
+      if (
+        !window.confirm(
+          `Manually approve this slip despite time collision(s)?\n\n${collisionMsgs.join('\n')}`,
+        )
+      ) {
+        return;
+      }
+    }
+    update(id, { collisionApproved: Boolean(approved) });
   }
 
   function toggleAll(checked) {
@@ -1314,9 +1353,13 @@ export default function FillBlockedSlips() {
     const trips = buildTrips();
     const cancelledCount = trips.filter((t) => t.ticket_status === 'CANCELLED').length;
     const closedCount = trips.length - cancelledCount;
+    const approvedCollisions = selectedRows.filter(
+      (row) => entries[row.id]?.collisionApproved && (collisions[row.id] || []).length > 0,
+    ).length;
     const confirmParts = [
       closedCount ? `${closedCount} closed` : null,
       cancelledCount ? `${cancelledCount} cancelled` : null,
+      approvedCollisions ? `${approvedCollisions} with manual collision approval` : null,
     ].filter(Boolean);
     if (
       !dryRun &&
@@ -1588,6 +1631,7 @@ export default function FillBlockedSlips() {
               <th className="p-2">Tare kg</th>
               <th className="p-2">In (1st weigh)</th>
               <th className="p-2">Out (2nd weigh)</th>
+              <th className="p-2">Duration</th>
               <th className="p-2">Net</th>
             </tr>
           </thead>
@@ -1598,6 +1642,10 @@ export default function FillBlockedSlips() {
               const profile = fillVehicleProfile(
                 lookupFillVehicle(vehicles, entry.truck_number)?.kind,
               );
+              const collisionMsgs = collisions[row.id] || [];
+              const hardErrs = (problems[row.id] || []).filter(
+                (msg) => !collisionMsgs.includes(msg),
+              );
               const errs = problems[row.id] || [];
               const net = cancelled
                 ? 0
@@ -1606,6 +1654,7 @@ export default function FillBlockedSlips() {
                   : null;
               const hasNotes =
                 errs.length > 0 ||
+                collisionMsgs.length > 0 ||
                 entry.timeWarnings.length > 0 ||
                 Boolean(entry.weightNote || entry.weightWarning || entry.operatorNote) ||
                 Boolean(entry.truck_number && !cancelled);
@@ -1758,7 +1807,12 @@ export default function FillBlockedSlips() {
                         step={1}
                         className="field-input text-xs py-1"
                         value={entry.timestamp_out}
-                        onChange={(e) => update(row.id, { timestamp_out: e.target.value })}
+                        onChange={(e) =>
+                          update(row.id, {
+                            timestamp_out: e.target.value,
+                            collisionApproved: false,
+                          })
+                        }
                         disabled={cancelled}
                         title={
                           cancelled
@@ -1770,22 +1824,66 @@ export default function FillBlockedSlips() {
                         <div className="mt-0.5 text-[10px] text-slate-500">{profile.outLabel}</div>
                       )}
                     </td>
+                    <td
+                      className={`p-2 text-xs whitespace-nowrap ${
+                        new Date(entry.timestamp_out) < new Date(entry.timestamp_in)
+                          ? 'text-red-300'
+                          : ''
+                      }`}
+                    >
+                      {fmtInOutDuration(entry.timestamp_in, entry.timestamp_out)}
+                    </td>
                     <td className="p-2 text-xs whitespace-nowrap">{fmtKg(net)}</td>
                   </tr>
                   {hasNotes && (
                     <tr className="border-b border-slate-800/60">
                       <td />
-                      <td colSpan={11} className="px-2 pb-2 text-xs space-y-0.5">
+                      <td colSpan={12} className="px-2 pb-2 text-xs space-y-0.5">
                         {entry.truck_number && !cancelled && (
                           <p className="text-slate-500">
                             {profile.kind} · material {profile.material} · {profile.flowNote}
                           </p>
                         )}
-                        {errs.map((msg) => (
+                        {hardErrs.map((msg) => (
                           <p key={msg} className="text-red-300">
                             {msg}
                           </p>
                         ))}
+                        {collisionMsgs.map((msg) => (
+                          <p
+                            key={msg}
+                            className={entry.collisionApproved ? 'text-amber-300' : 'text-red-300'}
+                          >
+                            {msg}
+                          </p>
+                        ))}
+                        {collisionMsgs.length > 0 && entry.selected && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            {entry.collisionApproved ? (
+                              <>
+                                <span className="text-emerald-400">
+                                  Manually approved despite time collision
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn-ghost text-[11px] py-0.5 px-2"
+                                  onClick={() => setCollisionApproved(row.id, false)}
+                                >
+                                  Revoke approval
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn-ghost text-[11px] py-0.5 px-2 border border-amber-500/40 text-amber-200"
+                                onClick={() => setCollisionApproved(row.id, true)}
+                                title="Allow create even though in/out times are within 1 minute of a neighbour"
+                              >
+                                Manual approve collision
+                              </button>
+                            )}
+                          </div>
+                        )}
                         {entry.weightWarning && (
                           <p className="text-amber-300">{entry.weightWarning}</p>
                         )}
@@ -1808,7 +1906,7 @@ export default function FillBlockedSlips() {
             })}
             {!loading && rows.length === 0 && (
               <tr>
-                <td colSpan={11} className="p-6 text-center text-slate-500">
+                <td colSpan={12} className="p-6 text-center text-slate-500">
                   No blocked slips to fill.{' '}
                   <Link to="/plan-gaps" className="text-brand-300 hover:underline">
                     Plan or block gaps
@@ -1843,7 +1941,14 @@ export default function FillBlockedSlips() {
         </button>
         {selectedRows.length > 0 && Object.keys(problems).length > 0 && (
           <span className="text-xs text-red-300">
-            Fix {Object.keys(problems).length} selected row(s) first.
+            Fix {Object.keys(problems).length} selected row(s) first
+            {selectedRows.some(
+              (row) =>
+                (collisions[row.id] || []).length > 0 && !entries[row.id]?.collisionApproved,
+            )
+              ? ' (or manually approve time collisions)'
+              : ''}
+            .
           </span>
         )}
       </div>

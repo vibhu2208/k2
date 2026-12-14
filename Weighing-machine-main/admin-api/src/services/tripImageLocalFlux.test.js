@@ -7,14 +7,16 @@ const {
   buildMfluxKontextArgs,
 } = require('./tripImageLocalFlux');
 
-test('defaults to local flux when IMAGE_EDIT_PROVIDER is unset', () => {
-  assert.equal(resolveImageEditProvider({}), 'local');
+test('defaults to lighting when IMAGE_EDIT_PROVIDER is unset', () => {
+  assert.equal(resolveImageEditProvider({}), 'lighting');
 });
 
-test('accepts gemini or local providers', () => {
+test('accepts gemini, local flux, or lighting providers', () => {
   assert.equal(resolveImageEditProvider({ IMAGE_EDIT_PROVIDER: 'gemini' }), 'gemini');
   assert.equal(resolveImageEditProvider({ IMAGE_EDIT_PROVIDER: 'LOCAL' }), 'local');
   assert.equal(resolveImageEditProvider({ IMAGE_EDIT_PROVIDER: 'flux' }), 'local');
+  assert.equal(resolveImageEditProvider({ IMAGE_EDIT_PROVIDER: 'lighting' }), 'lighting');
+  assert.equal(resolveImageEditProvider({ IMAGE_EDIT_PROVIDER: 'sharp' }), 'lighting');
 });
 
 test('builds a low-ram Q4 kontext command for 16 GB Macs', () => {

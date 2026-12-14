@@ -27,6 +27,7 @@ const {
   startOutTimeReleaseWorker,
 } = require('./services/remoteTripService');
 const { startVehicleReassertWorker } = require('./services/commandService');
+const { startHeartbeatMonitor } = require('./services/heartbeatMonitorService');
 const { query } = require('./db');
 
 const app = express();
@@ -89,11 +90,15 @@ const heavyLimiter = rateLimit({
   message: { ok: false, error: 'Too many heavy requests — slow down' },
 });
 
-/** List + photo-attach are used by Bulk Photos fan-out; keep them out of the 30/min heavy bucket. */
+/** List + photo-attach + generate-photo are used by Bulk Photos; keep them out of the heavy bucket. */
 function remoteTripsHeavyGate(req, res, next) {
   if (req.method === 'GET') return next();
   const path = String(req.path || '');
   if (req.method === 'PATCH' && (path === '/photos' || path.endsWith('/photos'))) {
+    return next();
+  }
+  // generate-photo has its own limiter and lighting edits are cheap locally.
+  if (req.method === 'POST' && /\/generate-photo\/?$/.test(path)) {
     return next();
   }
   return heavyLimiter(req, res, next);
@@ -165,6 +170,11 @@ async function bootstrap() {
     console.log('[api] vehicle reassert worker started');
   } catch (err) {
     console.warn('[api] vehicle reassert worker failed to start', err.message);
+  }
+  try {
+    startHeartbeatMonitor();
+  } catch (err) {
+    console.warn('[api] heartbeat monitor failed to start', err.message);
   }
 }
 

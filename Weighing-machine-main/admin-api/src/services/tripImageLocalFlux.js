@@ -12,12 +12,13 @@ const DEFAULT_STEPS = 20;
 const DEFAULT_TIMEOUT_MS = 45 * 60 * 1000;
 
 function resolveImageEditProvider(env = process.env) {
-  const raw = String(env.IMAGE_EDIT_PROVIDER || 'local')
+  const raw = String(env.IMAGE_EDIT_PROVIDER || 'lighting')
     .trim()
     .toLowerCase();
   if (raw === 'gemini') return 'gemini';
   if (raw === 'local' || raw === 'flux' || raw === 'mflux' || raw === 'kontext') return 'local';
-  return 'local';
+  if (raw === 'lighting' || raw === 'sharp' || raw === 'none') return 'lighting';
+  return 'lighting';
 }
 
 function truthy(value) {

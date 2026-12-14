@@ -688,6 +688,43 @@ export default function RemoteTrips() {
     setSearchParams({}, { replace: true });
   }, [searchParams, reservations, setSearchParams]);
 
+  useEffect(() => {
+    const editId = String(searchParams.get('edit') || '').trim();
+    if (!editId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await api.getRemoteTrip(editId);
+        const trip = data?.trip;
+        if (cancelled || !trip?.id) return;
+        if (isCancelledTicket(trip.ticket_status)) {
+          setError(`${trip.slip_number || 'Trip'} is cancelled and cannot be edited`);
+          return;
+        }
+        setEditingId(trip.id);
+        setForm(formFromTrip(trip));
+        setPhotos({});
+        setCreatedTrip(null);
+        setError('');
+        setMessage(`Editing ${trip.slip_number} — Waiting and Pending trips can be updated here.`);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev);
+            next.delete('edit');
+            return next;
+          },
+          { replace: true },
+        );
+      } catch (err) {
+        if (!cancelled) setError(err.message || 'Could not open trip for edit');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, setSearchParams]);
+
   function updateField(key, value) {
     setForm((f) => {
       const next = { ...f, [key]: value };

@@ -8,27 +8,29 @@ const {
   isNightInKolkata,
 } = require('./tripImagePrompt');
 
-test('night keeps the dark lighting lines and stamps the trip time', () => {
+test('night keeps dark lighting and never asks to stamp time', () => {
   const at = new Date('2026-11-06T14:00:27.000Z');
   const text = buildTripImagePrompt({ template: DEFAULT_TRIP_IMAGE_PROMPT, at });
   assert.match(text, /6\/11\/2026 19:30:27/);
-  assert.match(text, /Nighttime must be realistically dark/);
+  assert.match(text, /lighting guidance only/);
+  assert.match(text, /realistically dark for nighttime/);
   assert.match(text, /genuinely dark/);
-  assert.doesNotMatch(text, /natural daylight/);
+  assert.match(text, /Do not add, rewrite, restamp/);
+  assert.doesNotMatch(text, /Timestamp to display/);
+  assert.doesNotMatch(text, /natural daytime CCTV under daylight/);
   assert.doesNotMatch(text, /\{\{TIMESTAMP\}\}/);
+  assert.doesNotMatch(text, /\{\{LIGHTING_RULE\}\}/);
 });
 
 test('day swaps only the lighting lines', () => {
   const at = new Date('2026-11-06T06:00:00.000Z');
   const text = buildTripImagePrompt({ template: DEFAULT_TRIP_IMAGE_PROMPT, at });
   assert.match(text, /6\/11\/2026 11:30:00/);
-  assert.match(text, /natural daylight/);
+  assert.match(text, /natural daytime CCTV under daylight/);
   assert.match(text, /genuine daytime CCTV/);
-  assert.doesNotMatch(text, /Nighttime must be realistically dark/);
+  assert.doesNotMatch(text, /realistically dark for nighttime/);
   assert.doesNotMatch(text, /genuinely dark/);
-  assert.match(text, /Remove all people from the image/);
-  assert.match(text, /yellow rod\/bar/);
-  assert.match(text, /number plate completely unreadable/);
+  assert.match(text, /ONE change only/);
 });
 
 test('night window is 18:00 through 05:59 Asia/Kolkata', () => {
@@ -45,5 +47,7 @@ test('a custom prompt without the night sentences keeps its own lighting text', 
   });
   assert.match(text, /Keep this yard/);
   assert.match(text, /6\/11\/2026 11:30:00/);
-  assert.doesNotMatch(text, /natural daylight/);
+  assert.match(text, /lighting guidance only/);
+  assert.doesNotMatch(text, /Timestamp to display/);
+  assert.doesNotMatch(text, /natural daytime CCTV under daylight/);
 });

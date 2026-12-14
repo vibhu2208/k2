@@ -107,7 +107,7 @@ router.post('/remote-trip-upload', async (req, res) => {
   }
 });
 
-/** Original weighbridge stills for a fill vehicle (arrival/departure cam 1 and 2). */
+/** Original weighbridge stills for a fill vehicle (arrival/departure cam 1–3). */
 router.post('/fill-vehicle-still', async (req, res) => {
   try {
     if (!isConfigured()) {
@@ -119,10 +119,10 @@ router.post('/fill-vehicle-still', async (req, res) => {
       .replace(/[\s-]/g, '');
     const slotNum = Number(slot);
     const photoPass = pass === 'arrival' || pass === 'departure' ? pass : '';
-    if (!PLATE_RE.test(truck) || (slotNum !== 1 && slotNum !== 2) || !photoPass) {
+    if (!PLATE_RE.test(truck) || ![1, 2, 3].includes(slotNum) || !photoPass) {
       return res.status(400).json({
         ok: false,
-        error: 'plate, pass (arrival|departure), and slot (1-2) required',
+        error: 'plate, pass (arrival|departure), and slot (1-3) required',
       });
     }
     const key = fillVehicleStillKey(truck, photoPass, slotNum);

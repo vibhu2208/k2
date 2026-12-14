@@ -1,6 +1,6 @@
 'use strict';
 
-/** Per-ticket company field and companies dropdown list (DCC, MKG). */
+/** Per-ticket company field and companies dropdown list (MKG). */
 const id = '019_ticket_company';
 
 function columnExists(db, table, name) {
@@ -25,10 +25,10 @@ function seedListIfMissing(db, key, values) {
 
 function up(db) {
   addColumnIfMissing(db, 'transactions', 'company', 'TEXT');
-  seedListIfMissing(db, 'companies_list', ['DCC', 'MKG']);
+  seedListIfMissing(db, 'companies_list', ['MKG']);
   // Backfill existing tickets so reports can filter them
   db.prepare(
-    `UPDATE transactions SET company = 'DCC' WHERE company IS NULL OR TRIM(company) = ''`,
+    `UPDATE transactions SET company = 'MKG' WHERE company IS NULL OR TRIM(company) = ''`,
   ).run();
 }
 

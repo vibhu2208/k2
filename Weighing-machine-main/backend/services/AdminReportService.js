@@ -148,11 +148,21 @@ function getClosedReportBySlip(slipNumber) {
 
 async function performClosedReportUpdate(data = {}) {
   const slip = String(data.slipNumber || '').trim() || String(data.slip_number || '').trim();
-  const txn = requireClosedReport(
-    data.transactionId
-      ? TransactionService.getById(data.transactionId)
-      : findClosedBySlip(slip),
-  );
+  const allowOpenRename = Boolean(data.allowOpenRename || data.parkOnly);
+  const found = data.transactionId
+    ? TransactionService.getById(data.transactionId)
+    : findClosedBySlip(slip);
+  // Slip-only move for OPEN leftovers (remote-trip remap ghosts). Full edits still require CLOSED.
+  const newSlipOnly =
+    allowOpenRename &&
+    requestedNewSlipNumber(data, found?.slip_number) &&
+    data.gross_weight == null &&
+    data.tare_weight == null &&
+    data.truck_number == null &&
+    data.truckNumber == null;
+  const txn = newSlipOnly && found && String(found.ticket_status || '').toUpperCase() !== 'DELETED'
+    ? found
+    : requireClosedReport(found);
 
   const vehicleType = resolveVehicleType(
     { vehicle_type: txn.vehicle?.vehicle_type || txn.vehicle_type },
@@ -598,6 +608,89 @@ async function applyRemoteCancel(data = {}) {
   };
 }
 
+function positiveKg(value) {
+  if (value == null || value === '') return null;
+  const num = Math.round(Number(value));
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+/**
+ * Apply admin close_report: close an OPEN ticket with admin-entered weights / fields,
+ * then run the normal closed-report update (photos, slip rename, PDF regen).
+ * Re-running on an already CLOSED ticket just re-applies the edit, so retries are safe.
+ */
+async function applyRemoteClose(data = {}) {
+  const slip = String(data.slipNumber || data.slip_number || '').trim();
+  logger.info('Applying remote ticket close', { slip });
+  const txn = findClosedBySlip(slip);
+  if (!txn) {
+    throw new Error('Ticket not found for that slip number');
+  }
+  const status = String(txn.ticket_status || '').toUpperCase();
+  if (status === TICKET_STATUS.DELETED || status === 'CANCELLED') {
+    throw new Error(`Ticket ${slip} is ${status.toLowerCase()} — cannot close`);
+  }
+
+  if (status === TICKET_STATUS.OPEN) {
+    const gross = positiveKg(data.gross_weight) ?? positiveKg(txn.gross_weight);
+    const tare = positiveKg(data.tare_weight) ?? positiveKg(txn.tare_weight);
+    if (!gross || !tare) {
+      throw new Error('Both gross and tare weight are required to close the ticket');
+    }
+    if (gross < tare) {
+      throw new Error('Gross weight must be greater than tare weight');
+    }
+
+    const pick = (key) => {
+      const fromAdmin = data[key] != null ? String(data[key]).trim() : '';
+      return fromAdmin || String(txn[key] || '').trim();
+    };
+    const fields = {
+      material: pick('material'),
+      customer_name: pick('customer_name'),
+      destination: pick('destination'),
+      operator_name: pick('operator_name'),
+      company: pick('company') || 'MKG GREEN ENERGY',
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      if (!value) throw new Error(`${key.replace(/_/g, ' ')} is required before closing the ticket`);
+    }
+
+    let timestampOut = new Date().toISOString();
+    if (data.timestamp_out) {
+      const parsed = new Date(data.timestamp_out);
+      if (Number.isNaN(parsed.getTime())) throw new Error('Invalid close date/time');
+      timestampOut = parsed.toISOString();
+    }
+
+    TransactionService.updateFields(txn.id, {
+      ...fields,
+      gross_weight: gross,
+      raw_gross_weight: gross,
+      tare_weight: tare,
+      raw_tare_weight: tare,
+      timestamp_out: timestampOut,
+      status: TRANSACTION_STATUS.CAPTURED,
+      ticket_status: TICKET_STATUS.CLOSED,
+      notes: txn.notes ? `${txn.notes}; Closed by admin` : 'Closed by admin',
+    });
+    logger.info('Open ticket closed by admin', { transactionId: txn.id, slip, gross, tare });
+
+    try {
+      await require('./McgPortalService').postClosedTicket(txn.id);
+    } catch (err) {
+      logger.warn('MCG portal post failed', { transactionId: txn.id, message: err.message });
+    }
+    try {
+      require('../engine/SyncQueue').enqueue(txn.id);
+    } catch (err) {
+      logger.warn('Sync queue enqueue failed', { transactionId: txn.id, message: err.message });
+    }
+  }
+
+  return applyRemoteUpdate({ ...data, transactionId: txn.id });
+}
+
 module.exports = {
   listRecentClosedReports,
   getClosedReportBySlip,
@@ -607,4 +700,5 @@ module.exports = {
   applyRemoteUpdate,
   applyRemoteDelete,
   applyRemoteCancel,
+  applyRemoteClose,
 };

@@ -1,41 +1,27 @@
 'use strict';
 
 const NIGHT_LIGHTING_RULE =
-  '5. Adjust the lighting strictly according to the requested date and time. Nighttime must be realistically dark, without introducing artificial light sources.';
+  'Adjust the lighting only so the scene looks realistically dark for nighttime CCTV. Do not add artificial light sources.';
 
 const DAY_LIGHTING_RULE =
-  '5. Adjust the lighting strictly according to the requested date and time. Daytime must look like natural daylight on the original low-quality CCTV image, without beautifying the scene or adding light sources.';
+  'Adjust the lighting only so the scene looks like natural daytime CCTV under daylight. Do not beautify or add light sources.';
 
 const NIGHT_ENVIRONMENT =
-  'The environment must appear genuinely dark, consistent with nighttime CCTV footage. Do not simulate sunrise, dawn, or brightly illuminated ground.';
+  'Keep the environment genuinely dark, consistent with nighttime CCTV. Do not simulate sunrise, dawn, or brightly illuminated ground.';
 
 const DAY_ENVIRONMENT =
-  'The environment must appear as genuine daytime CCTV footage under natural daylight. Keep the original dull, low-resolution look. Do not beautify the image or simulate sunrise or sunset.';
+  'Keep the environment as genuine daytime CCTV under natural daylight. Keep the original dull, low-resolution look.';
 
-const DEFAULT_TRIP_IMAGE_PROMPT = `Edit the attached original weighbridge image according to all KAATA KARO master project instructions.
+/** Lighting-only edit — no timestamp rewrite, no other scene changes. */
+const DEFAULT_TRIP_IMAGE_PROMPT = `Edit the attached weighbridge CCTV still with ONE change only:
 
-**Required changes:**
+{{LIGHTING_RULE}}
 
-1. Remove all people from the image.
-2. Remove every vehicle except the truck positioned on the weighing scale.
-3. Make the truck's number plate completely unreadable using natural mud and dirt.
-4. Make the ground almost completely dry while retaining all original garbage, stones, tyre marks, stains, surface irregularities, and debris.
-5. Adjust the lighting strictly according to the requested date and time. Nighttime must be realistically dark, without introducing artificial light sources.
-6. Preserve the truck's original design, colour, cabin, container, dimensions, headlights, wheel count, and position.
-7. Preserve the raised weighbridge, its actual elevation, edges, and the yellow rod/bar associated with the ramp.
-8. Preserve the same surrounding structures, background, camera angle, original resolution, and low-quality CCTV appearance.
-9. Make no additional modifications beyond those explicitly specified above.
+{{ENVIRONMENT}}
 
-The environment must appear genuinely dark, consistent with nighttime CCTV footage. Do not simulate sunrise, dawn, or brightly illuminated ground.
+Preserve everything else exactly: truck, plate, people, ground, structures, camera angle, resolution, compression, and any on-screen timestamp / date / time text. Do not add, rewrite, restamp, crop, or remove a timestamp. Do not change composition.
 
-Preserve the original timestamp's font, size, position, spacing, and low-resolution appearance. Ensure no timestamp characters are clipped.
-
-**Most important:** Do not recreate or beautify the image. Make only localized, necessary edits to the original. Maintain the original truck, elevated weighing ramp, yellow rod, dirty environment, and CCTV image quality as faithfully as possible.
-
-Internally compare the completed image against the source and check every relevant preservation requirement before returning the image.
-
-**Timestamp to display:**
-
+Trip time is for lighting guidance only (do not burn this text into the image):
 {{TIMESTAMP}}`;
 
 function kolkataParts(date) {
@@ -70,17 +56,34 @@ function isNightInKolkata(date) {
 }
 
 function buildTripImagePrompt({ template, at } = {}) {
-  const source = String(template || '').trim() || DEFAULT_TRIP_IMAGE_PROMPT;
+  const night = isNightInKolkata(at);
   const stamp = formatCctvTimestamp(at);
-  let text = source;
-  if (!isNightInKolkata(at)) {
-    text = text.replaceAll(NIGHT_LIGHTING_RULE, DAY_LIGHTING_RULE);
-    text = text.replaceAll(NIGHT_ENVIRONMENT, DAY_ENVIRONMENT);
-  }
+  let text = String(template || '').trim() || DEFAULT_TRIP_IMAGE_PROMPT;
+
+  text = text
+    .replaceAll('{{LIGHTING_RULE}}', night ? NIGHT_LIGHTING_RULE : DAY_LIGHTING_RULE)
+    .replaceAll('{{ENVIRONMENT}}', night ? NIGHT_ENVIRONMENT : DAY_ENVIRONMENT)
+    .replaceAll(NIGHT_LIGHTING_RULE, night ? NIGHT_LIGHTING_RULE : DAY_LIGHTING_RULE)
+    .replaceAll(NIGHT_ENVIRONMENT, night ? NIGHT_ENVIRONMENT : DAY_ENVIRONMENT)
+    .replaceAll(
+      'Adjust the lighting strictly according to the trip time. Nighttime must be realistically dark, without introducing artificial light sources.',
+      night ? NIGHT_LIGHTING_RULE : DAY_LIGHTING_RULE,
+    )
+    .replaceAll(
+      'The environment must appear genuinely dark, consistent with nighttime CCTV footage. Do not simulate sunrise, dawn, or brightly illuminated ground.',
+      night ? NIGHT_ENVIRONMENT : DAY_ENVIRONMENT,
+    );
+
   text = text.replaceAll('{{TIMESTAMP}}', stamp);
-  text = text.replace(/(\*\*Timestamp to display:\*\*\s*\n+)[^\n]+/g, `$1${stamp}`);
+  text = text.replace(
+    /(\*\*Timestamp to display:\*\*\s*\n+)[^\n]+/g,
+    'Trip time is for lighting guidance only (do not burn this text into the image):\n' + stamp,
+  );
   if (!text.includes(stamp)) {
-    text = `${text.trim()}\n\n**Timestamp to display:**\n\n${stamp}`;
+    text = `${text.trim()}\n\nTrip time is for lighting guidance only (do not burn this text into the image):\n${stamp}`;
+  }
+  if (!/do not (add|rewrite|restamp|change).*timestamp/i.test(text)) {
+    text = `${text.trim()}\n\nDo not add, rewrite, restamp, or change any on-screen timestamp / date / time text.`;
   }
   return text;
 }

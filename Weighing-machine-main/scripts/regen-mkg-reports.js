@@ -2,7 +2,7 @@
 
 /**
  * Force-rebuild PDF reports for all closed MKG tickets so site/company
- * branding shows MKG (not DCC). Spawns a fresh Electron process per slip
+ * branding shows MKG GREEN ENERGY. Spawns a fresh Electron process per slip
  * because Chromium often crashes after the first hidden BrowserWindow PDF.
  *
  * Run: node scripts/regen-mkg-reports.js

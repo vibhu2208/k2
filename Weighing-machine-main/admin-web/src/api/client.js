@@ -152,6 +152,13 @@ export const api = {
     });
   },
 
+  closeReport(slip, body) {
+    return request(`/reports/${encodeURIComponent(slip)}/close`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
   deleteReport(slip) {
     return request(`/reports/${encodeURIComponent(slip)}/delete`, {
       method: 'POST',
@@ -306,6 +313,10 @@ export const api = {
   getRemoteTrips(params = {}) {
     const qs = new URLSearchParams(params).toString();
     return request(`/remote-trips?${qs}`);
+  },
+
+  getRemoteTrip(id) {
+    return request(`/remote-trips/${encodeURIComponent(id)}`);
   },
 
   createRemoteTrip(body) {

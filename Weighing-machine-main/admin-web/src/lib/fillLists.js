@@ -9,6 +9,7 @@ export const FILL_OPERATORS = [
   'MANENDER',
   'MANINDER',
   'MANISH',
+  'MANSINGH',
   'MUNESH',
   'PARDEEP',
   'PARVESH',
@@ -16,6 +17,7 @@ export const FILL_OPERATORS = [
   'RONAK',
   'SHUBHAM',
   'SUMIT',
+  'SUNIL',
   'SUNNY',
   'UMESH',
   'YATIN',
@@ -25,12 +27,14 @@ export const FILL_KIND_RDF = 'RDF';
 export const FILL_KIND_COMPOST = 'COMPOST';
 export const FILL_KINDS = [FILL_KIND_RDF, FILL_KIND_COMPOST];
 
-/** Reference CCTV stills used to generate a remote trip's cam 1 and cam 2. */
+/** Reference CCTV stills used to generate a remote trip's cams 1–3. */
 export const FILL_CAMERA_SLOTS = [
   { pass: 'arrival', slot: 1, field: 'arrival_cam_1', label: 'Arrival cam 1' },
   { pass: 'arrival', slot: 2, field: 'arrival_cam_2', label: 'Arrival cam 2' },
+  { pass: 'arrival', slot: 3, field: 'arrival_cam_3', label: 'Arrival cam 3' },
   { pass: 'departure', slot: 1, field: 'departure_cam_1', label: 'Departure cam 1' },
   { pass: 'departure', slot: 2, field: 'departure_cam_2', label: 'Departure cam 2' },
+  { pass: 'departure', slot: 3, field: 'departure_cam_3', label: 'Departure cam 3' },
 ];
 
 /** Shared with Fill Blocked Slips and Bulk Photos. Default kind is RDF (TRUCK / tare first). */

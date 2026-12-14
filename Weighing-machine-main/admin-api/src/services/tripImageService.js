@@ -9,11 +9,16 @@ const {
   fillVehicleStillKey,
 } = require('./s3Presign');
 const { buildTripImagePrompt, DEFAULT_TRIP_IMAGE_PROMPT } = require('./tripImagePrompt');
+const {
+  resolveImageEditProvider,
+  editImageWithLocalFlux,
+} = require('./tripImageLocalFlux');
+const { editImageLightingOnly } = require('./tripImageLighting');
 
 const PLATE_RE = /^[A-Z]{2}[0-9]{1,2}[A-Z]{1,3}[0-9]{3,4}$/;
 const CAMERA_FIELDS = {
-  arrival: { 1: 'arrival_cam_1', 2: 'arrival_cam_2' },
-  departure: { 1: 'departure_cam_1', 2: 'departure_cam_2' },
+  arrival: { 1: 'arrival_cam_1', 2: 'arrival_cam_2', 3: 'arrival_cam_3' },
+  departure: { 1: 'departure_cam_1', 2: 'departure_cam_2', 3: 'departure_cam_3' },
 };
 
 function compactPlate(value) {
@@ -130,11 +135,30 @@ async function loadPromptTemplate() {
   return stored || DEFAULT_TRIP_IMAGE_PROMPT;
 }
 
+function resolveFillStill(vehicle, plate, pass, slot) {
+  const field = CAMERA_FIELDS[pass]?.[slot];
+  const expectedKey = fillVehicleStillKey(plate, pass, slot);
+  const direct = String((field && vehicle?.[field]) || '').trim();
+  if (direct && direct === expectedKey) {
+    return { sourceKey: direct, sourceSlot: slot };
+  }
+  // Cam 3 stills are optional — fall back to cam 1 reference for that pass.
+  if (slot === 3) {
+    const fallbackField = CAMERA_FIELDS[pass][1];
+    const fallbackKey = fillVehicleStillKey(plate, pass, 1);
+    const fallback = String((fallbackField && vehicle?.[fallbackField]) || '').trim();
+    if (fallback && fallback === fallbackKey) {
+      return { sourceKey: fallback, sourceSlot: 1 };
+    }
+  }
+  return null;
+}
+
 async function generateRemoteTripPhoto(queryFn, id, body = {}) {
   const pass = body.pass === 'arrival' ? 'arrival' : body.pass === 'departure' ? 'departure' : '';
   const slot = Number(body.slot);
-  if (!pass || (slot !== 1 && slot !== 2)) {
-    throw new Error('pass (arrival|departure) and slot (1 or 2) are required');
+  if (!pass || ![1, 2, 3].includes(slot)) {
+    throw new Error('pass (arrival|departure) and slot (1, 2, or 3) are required');
   }
 
   const trip = await getRemoteTrip(queryFn, id);
@@ -156,26 +180,40 @@ async function generateRemoteTripPhoto(queryFn, id, body = {}) {
   const vehicle = findFillVehicle(vehicles, plate);
   if (!vehicle) throw new Error(`${plate} is not in the fill vehicle list`);
 
-  const field = CAMERA_FIELDS[pass][slot];
-  const expectedKey = fillVehicleStillKey(plate, pass, slot);
-  const sourceKey = String(vehicle[field] || '').trim();
-  if (!sourceKey) throw new Error(`Missing ${pass} cam ${slot} still for ${plate}`);
-  if (sourceKey !== expectedKey) {
-    throw new Error(`Missing ${pass} cam ${slot} still for ${plate}`);
+  const resolved = resolveFillStill(vehicle, plate, pass, slot);
+  if (!resolved) {
+    throw new Error(
+      slot === 3
+        ? `Missing ${pass} cam 3 still for ${plate} (and no cam 1 fallback)`
+        : `Missing ${pass} cam ${slot} still for ${plate}`,
+    );
   }
 
-  const source = await getObjectBuffer(sourceKey);
+  const source = await getObjectBuffer(resolved.sourceKey);
   if (!source || !source.length) {
-    throw new Error(`Reference image not found for ${pass} cam ${slot}`);
+    throw new Error(`Reference image not found for ${pass} cam ${resolved.sourceSlot}`);
   }
 
-  const template = await loadPromptTemplate();
-  const prompt = buildTripImagePrompt({ template, at: when });
-  const edited = await editImageWithGemini({
-    imageBuffer: source,
-    mimeType: sniffImage(source),
-    prompt,
-  });
+  const provider = resolveImageEditProvider();
+  let edited;
+  if (provider === 'lighting') {
+    edited = await editImageLightingOnly({ imageBuffer: source, at: when });
+  } else if (provider === 'gemini') {
+    const template = await loadPromptTemplate();
+    const prompt = buildTripImagePrompt({ template, at: when });
+    edited = await editImageWithGemini({
+      imageBuffer: source,
+      mimeType: sniffImage(source),
+      prompt,
+    });
+  } else {
+    const template = await loadPromptTemplate();
+    const prompt = buildTripImagePrompt({ template, at: when });
+    edited = await editImageWithLocalFlux({
+      imageBuffer: source,
+      prompt,
+    });
+  }
 
   const key = remoteTripPhotoKey(trip.slip_number, slot, pass);
   const contentType = String(edited.mimeType || '').startsWith('image/')
@@ -183,10 +221,11 @@ async function generateRemoteTripPhoto(queryFn, id, body = {}) {
     : sniffImage(edited.buffer);
   await putObject(key, edited.buffer, contentType);
   const updated = await attachPhotos(queryFn, id, [{ slot, pass, key }]);
-  return { trip: updated, slot, pass, key };
+  return { trip: updated, slot, pass, key, provider };
 }
 
 module.exports = {
   generateRemoteTripPhoto,
   loadPromptTemplate,
+  editImageWithGemini,
 };

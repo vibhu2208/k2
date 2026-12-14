@@ -317,7 +317,7 @@ export default function Reports() {
                     to={`/reports/${encodeURIComponent(row.slip_number)}/edit${editSuffix}`}
                     className="text-brand-400 hover:underline text-xs"
                   >
-                    Edit
+                    {row.ticket_status === 'OPEN' ? 'Close' : 'Edit'}
                   </Link>
                   {row.ticket_status !== 'DELETED' && (
                     <button

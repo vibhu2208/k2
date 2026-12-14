@@ -52,7 +52,7 @@ const SHARED = {
   destination: 'BADKHAL',
   material: 'COMPOST',
   operator_name: 'YATIN',
-  company: 'DCC',
+  company: 'MKG',
 };
 
 const TRIPS = [

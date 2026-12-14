@@ -752,7 +752,8 @@ export default function Settings() {
       <Card title="Companies (ticket dropdown)">
         <OptionListEditor load={settingsAPI.getCompanies} save={settingsAPI.setCompanies} emptyLabel="No companies configured yet." addPlaceholder="Add company…" />
         <p className="text-xs text-slate-500 mt-3">
-          Companies appear on the weigh screen when opening or closing a ticket. Default companies are DCC and MKG.
+          Companies appear on the weigh screen when opening or closing a ticket. Default company is MKG
+          (MKG GREEN ENERGY).
         </p>
       </Card>
 

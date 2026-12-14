@@ -56,7 +56,7 @@ const SHARED = {
   destination: 'MUZAFFAR NAGAR',
   material: 'RDF',
   operator_name: 'KARAMVEER',
-  company: 'DCC',
+  company: 'MKG',
 };
 
 const TRIPS = [

@@ -4,11 +4,14 @@ import { api } from '../api/client.js';
 const JOBS = [
   { pass: 'arrival', slot: 1, label: 'Arrival cam 1', timeField: 'timestamp_in' },
   { pass: 'arrival', slot: 2, label: 'Arrival cam 2', timeField: 'timestamp_in' },
+  { pass: 'arrival', slot: 3, label: 'Arrival cam 3', timeField: 'timestamp_in' },
   { pass: 'departure', slot: 1, label: 'Departure cam 1', timeField: 'timestamp_out' },
   { pass: 'departure', slot: 2, label: 'Departure cam 2', timeField: 'timestamp_out' },
+  { pass: 'departure', slot: 3, label: 'Departure cam 3', timeField: 'timestamp_out' },
 ];
 
-const STOP_RE = /GEMINI_API_KEY|not in the fill vehicle list|S3 not configured|free tier|Enable billing/i;
+const STOP_RE =
+  /GEMINI_API_KEY|not in the fill vehicle list|S3 not configured|free tier|Enable billing|Local image editor is not installed|Local image edit failed|too many|slow down|rate limit|429/i;
 
 /** Map API errors to UI-safe text (avoid leaking config/key hints). */
 function publicImageError(message) {
@@ -16,7 +19,15 @@ function publicImageError(message) {
   if (/GEMINI_API_KEY/i.test(raw)) return 'Image generation is not configured';
   if (/S3 not configured/i.test(raw)) return 'Photo storage is not configured';
   if (/free tier|Enable billing/i.test(raw)) return 'Image generation quota exceeded';
-  if (/Too many image generation requests/i.test(raw)) return 'Image generation rate limit hit — try again shortly';
+  if (/too many|slow down|rate limit|429/i.test(raw)) {
+    return 'Image generation rate limit hit — try again shortly';
+  }
+  if (/mflux-generate-kontext not found|Local image editor is not installed/i.test(raw)) {
+    return 'Local image editor is not installed';
+  }
+  if (/Local FLUX Kontext|Local image edit failed/i.test(raw)) {
+    return 'Local image edit failed — try again';
+  }
   return raw;
 }
 

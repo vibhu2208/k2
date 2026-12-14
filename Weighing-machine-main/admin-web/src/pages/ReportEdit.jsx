@@ -90,6 +90,7 @@ export default function ReportEdit() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [pdfBusy, setPdfBusy] = useState(false);
+  const isOpen = String(report?.ticket_status || '').toUpperCase() === 'OPEN';
 
   useEffect(() => {
     async function load() {
@@ -180,6 +181,25 @@ export default function ReportEdit() {
       setError('Vehicle number is required');
       return;
     }
+    if (isOpen) {
+      const gross = Number(form.gross_weight);
+      const tare = Number(form.tare_weight);
+      if (!(gross > 0) || !(tare > 0)) {
+        setError('Enter both gross and tare weight to close the ticket');
+        return;
+      }
+      if (gross < tare) {
+        setError('Gross weight must be greater than tare weight');
+        return;
+      }
+      if (
+        !window.confirm(
+          `Close open ticket ${slip}? Gross ${gross} kg, tare ${tare} kg, net ${gross - tare} kg. The weighbridge PC closes it and generates the report.`,
+        )
+      ) {
+        return;
+      }
+    }
     setSaving(true);
     setError('');
     setMessage('');
@@ -201,7 +221,9 @@ export default function ReportEdit() {
         photoS3Keys,
       };
 
-      const result = await api.editReport(slip, payload);
+      const result = isOpen
+        ? await api.closeReport(slip, payload)
+        : await api.editReport(slip, payload);
       const savedSlip = result.slip_number || form.slip_number || slip;
       setPhotos({});
       setPreviews((prev) => {
@@ -234,7 +256,7 @@ export default function ReportEdit() {
         // Keep the form values if refresh fails; save already succeeded.
       }
       setMessage(
-        `Saved on admin${photoS3Keys.length ? ' (photos updated)' : ''}. Queued for weighbridge PC (command ${result.command?.id?.slice(0, 8)}…). Status: ${result.command?.status}. PDF regenerates on the PC after sync.`,
+        `${isOpen ? 'Ticket closed on admin' : 'Saved on admin'}${photoS3Keys.length ? ' (photos updated)' : ''}. Queued for weighbridge PC (command ${result.command?.id?.slice(0, 8)}…). Status: ${result.command?.status}. PDF regenerates on the PC after sync.`,
       );
       if (savedSlip && savedSlip !== slip) {
         navigate(`/reports/${encodeURIComponent(savedSlip)}/edit${searchParams.toString() ? `?${searchParams.toString()}` : ''}`, { replace: true });
@@ -322,6 +344,12 @@ export default function ReportEdit() {
   }
 
   const pendingPhotoCount = Object.keys(photos).length;
+  const statusLabel = {
+    OPEN: 'Open',
+    CLOSED: 'Closed',
+    CANCELLED: 'Cancelled',
+    DELETED: 'Deleted',
+  }[String(report?.ticket_status || '').toUpperCase()] || 'Closed';
 
   return (
     <div className="space-y-4 max-w-3xl">
@@ -330,11 +358,12 @@ export default function ReportEdit() {
           <Link to={backTo} className="text-xs text-brand-400 hover:underline">
             {backLabel}
           </Link>
-          <h2 className="text-xl font-semibold mt-1">Edit report {slip}</h2>
+          <h2 className="text-xl font-semibold mt-1">
+            {isOpen ? 'Close open ticket' : 'Edit report'} {slip}
+          </h2>
           <p className="text-sm text-slate-400">
             {form.truck_number || report?.truck_number} · Net {fmtKg(report?.net_weight)} ·{' '}
-            {report?.ticket_status === 'CANCELLED' ? 'Cancelled' : 'Closed'}{' '}
-            {fmtDate(report?.timestamp_out)}
+            {statusLabel} {fmtDate(isOpen ? report?.timestamp_in : report?.timestamp_out)}
           </p>
         </div>
         {report && (
@@ -416,6 +445,7 @@ export default function ReportEdit() {
             <label className="text-xs text-slate-400">Arrival time</label>
             <input
               type="datetime-local"
+              step="1"
               className="field-input mt-1"
               value={form.timestamp_in}
               onChange={(e) => updateField('timestamp_in', e.target.value)}
@@ -425,10 +455,16 @@ export default function ReportEdit() {
             <label className="text-xs text-slate-400">Close time</label>
             <input
               type="datetime-local"
+              step="1"
               className="field-input mt-1"
               value={form.timestamp_out}
               onChange={(e) => updateField('timestamp_out', e.target.value)}
             />
+            {isOpen && (
+              <p className="text-[11px] text-slate-500 mt-1">
+                Leave empty to close with the current time.
+              </p>
+            )}
           </div>
         </div>
 
@@ -511,7 +547,11 @@ export default function ReportEdit() {
 
         <div className="flex flex-wrap gap-2 pt-2">
           <button type="submit" className="btn-primary" disabled={saving}>
-            {saving ? 'Saving…' : 'Save & regenerate on weighbridge'}
+            {saving
+              ? 'Saving…'
+              : isOpen
+                ? 'Close ticket on weighbridge'
+                : 'Save & regenerate on weighbridge'}
           </button>
           <button
             type="button"

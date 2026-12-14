@@ -541,6 +541,23 @@ async function applyCommand(row) {
     }
     return;
   }
+  if (row.type === 'close_report') {
+    const result = await AdminReportService.applyRemoteClose(payload);
+    const txn =
+      TransactionService.getById(result?.transactionId) ||
+      TransactionService.getBySlipNumber(result?.slip_number || payload.slipNumber);
+    if (txn) {
+      try {
+        await pushTransaction(txn);
+      } catch (err) {
+        logger.warn('CloudAdminSync mirror push after close failed', {
+          slip: payload.slipNumber,
+          message: err.message,
+        });
+      }
+    }
+    return;
+  }
   if (row.type === 'sync_open_tickets') {
     const result = await pushAllOpenTickets();
     logger.info('CloudAdminSync sync_open_tickets command done', result);
@@ -704,7 +721,7 @@ async function pullCommands() {
       logger.info('CloudAdminSync command applied', { id: row.id, type: row.type });
     } catch (err) {
       // Keep transient S3 timeouts pending so the next sync cycle retries.
-      if (row.type === 'edit_report' && isTransientS3Error(err)) {
+      if ((row.type === 'edit_report' || row.type === 'close_report') && isTransientS3Error(err)) {
         await markCommand(row.id, 'pending', `retry: ${err.message}`);
         logger.warn('CloudAdminSync edit_report deferred (S3 timeout) — will retry', {
           id: row.id,

@@ -248,12 +248,55 @@ function normalizeAdminSlipNumber(input) {
   return `${prefix}${String(num).padStart(4, '0')}`;
 }
 
-router.post('/:slip/edit', requireRole('admin'), async (req, res) => {
+/**
+ * Shared by edit + close. `close` queues close_report (PC closes the OPEN ticket with
+ * these weights/fields) and marks the mirror row CLOSED optimistically.
+ */
+async function queueReportChange(req, res, { close = false } = {}) {
   try {
     const siteId = getSiteId();
     const aliases = siteIdAliases(siteId);
     const slip = String(req.params.slip || '').trim();
-    const body = req.body || {};
+    const body = { ...(req.body || {}) };
+
+    if (close) {
+      const mirrorRes = await query(
+        `SELECT ticket_status, gross_weight, tare_weight FROM transactions_mirror
+         WHERE site_id = ANY($1::text[]) AND UPPER(slip_number) = UPPER($2)
+         ORDER BY updated_at DESC NULLS LAST
+         LIMIT 1`,
+        [aliases, slip],
+      );
+      const mirror = mirrorRes.rows[0];
+      if (!mirror) {
+        return res.status(404).json({
+          ok: false,
+          error: 'Ticket not found in mirror — use "Sync open tickets" and try again',
+        });
+      }
+      const status = String(mirror.ticket_status || '').toUpperCase();
+      if (status !== 'OPEN' && status !== 'CLOSED') {
+        return res.status(400).json({ ok: false, error: `Ticket is ${status} — cannot close` });
+      }
+      const gross = Number(body.gross_weight ?? mirror.gross_weight);
+      const tare = Number(body.tare_weight ?? mirror.tare_weight);
+      if (!(gross > 0) || !(tare > 0)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Both gross and tare weight are required to close the ticket',
+        });
+      }
+      if (gross < tare) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Gross weight must be greater than tare weight',
+        });
+      }
+      body.gross_weight = gross;
+      body.tare_weight = tare;
+      body.timestamp_out = body.timestamp_out || new Date().toISOString();
+    }
+
     const newSlipNumber = normalizeAdminSlipNumber(body.newSlipNumber || body.slip_number);
     const truckNumber = String(body.truck_number || body.truckNumber || '')
       .trim()
@@ -332,6 +375,9 @@ router.post('/:slip/edit', requireRole('admin'), async (req, res) => {
       sets.push(`${pass}_photo_${slot} = $${idx++}`);
       params.push(safeKey);
     }
+    if (close) {
+      sets.push(`ticket_status = 'CLOSED'`);
+    }
     if (sets.length) {
       sets.push('updated_at = now()');
       params.push(aliases, slip);
@@ -376,7 +422,7 @@ router.post('/:slip/edit', requireRole('admin'), async (req, res) => {
     }
 
     const cmd = await createCommand({
-      type: 'edit_report',
+      type: close ? 'close_report' : 'edit_report',
       payload,
       createdBy: req.user?.email,
     });
@@ -388,7 +434,13 @@ router.post('/:slip/edit', requireRole('admin'), async (req, res) => {
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
-});
+}
+
+router.post('/:slip/edit', requireRole('admin'), (req, res) => queueReportChange(req, res));
+
+router.post('/:slip/close', requireRole('admin'), (req, res) =>
+  queueReportChange(req, res, { close: true }),
+);
 
 router.post('/:slip/delete', requireRole('admin'), async (req, res) => {
   try {

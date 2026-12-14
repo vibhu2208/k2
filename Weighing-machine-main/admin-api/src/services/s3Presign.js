@@ -133,7 +133,8 @@ function fillVehicleStillKey(plate, pass = 'departure', slot = 1) {
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
   const tag = pass === 'arrival' ? 'arrival' : 'departure';
-  const slotNum = Number(slot) === 2 ? 2 : 1;
+  const n = Number(slot);
+  const slotNum = n === 2 || n === 3 ? n : 1;
   return `fill-vehicles/${safe}/${tag}_cam-${slotNum}.jpg`;
 }
 

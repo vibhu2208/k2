@@ -56,7 +56,7 @@ const TRIP = {
   destination: 'MUZAFFAR NAGAR',
   material: 'RDF',
   operator_name: 'PAWAN',
-  company: 'DCC',
+  company: 'MKG',
 };
 
 function parseSlipNumeric(slip) {

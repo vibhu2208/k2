@@ -196,7 +196,72 @@ function normalizeSlots(body = {}) {
   }));
 }
 
+/**
+ * Highest normal WB#### numeric seen from live PC mirror + remote trips.
+ * Ignores WB9xxx+ parking slips (temp moves during remap repair) so they
+ * cannot jump "Live next slip" into the 9900s.
+ */
+async function getLiveMaxSlipNumeric(queryFn = query, siteId = getSiteId()) {
+  const res = await queryFn(
+    `SELECT GREATEST(
+       COALESCE(
+         (SELECT MAX(CAST(NULLIF(regexp_replace(slip_number, '[^0-9]', '', 'g'), '') AS BIGINT))
+          FROM transactions_mirror
+          WHERE site_id = $1
+            AND slip_number ~ '^WB[0-9]+$'
+            AND CAST(NULLIF(regexp_replace(slip_number, '[^0-9]', '', 'g'), '') AS BIGINT) < 9000),
+         0
+       ),
+       COALESCE(
+         (SELECT MAX(CAST(NULLIF(regexp_replace(slip_number, '[^0-9]', '', 'g'), '') AS BIGINT))
+          FROM remote_trips
+          WHERE slip_number ~ '^WB[0-9]+$'
+            AND CAST(NULLIF(regexp_replace(slip_number, '[^0-9]', '', 'g'), '') AS BIGINT) < 9000),
+         0
+       ),
+       COALESCE(
+         (SELECT MAX(CAST(NULLIF(regexp_replace(slip_number, '[^0-9]', '', 'g'), '') AS BIGINT))
+          FROM slip_reservations
+          WHERE status IN ('held', 'used')
+            AND slip_number ~ '^WB[0-9]+$'
+            AND CAST(NULLIF(regexp_replace(slip_number, '[^0-9]', '', 'g'), '') AS BIGINT) < 9000),
+         0
+       )
+     ) AS live_max`,
+    [siteId],
+  );
+  return Number(res.rows[0]?.live_max) || 0;
+}
+
+/**
+ * Bump RDS slip_counter up to live PC / mirror max so next_slip_number() and
+ * Plan Gaps "Live next slip" stay aligned when the weighbridge numbered offline.
+ */
+async function syncCounterFromLive(queryFn = query, siteId = getSiteId()) {
+  const liveMax = await getLiveMaxSlipNumeric(queryFn, siteId);
+  if (liveMax > 0) {
+    await queryFn('SELECT sync_slip_counter_to_max($1) AS current_value', [liveMax]);
+  }
+  // If park remaps (WB9xxx) previously inflated the counter, snap it back
+  // down to the live normal max so Plan Gaps / next slip stay in series.
+  const curRes = await queryFn(
+    'SELECT current_value FROM slip_counter WHERE id = 1 LIMIT 1',
+  );
+  const cur = Number(curRes.rows[0]?.current_value || 0);
+  if (cur >= 9000 && liveMax > 0 && liveMax < 9000) {
+    await queryFn(
+      `UPDATE slip_counter
+       SET current_value = $1, updated_at = NOW()
+       WHERE id = 1`,
+      [liveMax],
+    );
+  }
+  return liveMax;
+}
+
 async function getCounterHint(queryFn = query) {
+  await ensureSchema();
+  await syncCounterFromLive(queryFn);
   const res = await queryFn(
     'SELECT prefix, current_value FROM slip_counter WHERE id = 1 LIMIT 1',
   );
@@ -287,6 +352,8 @@ async function planReservations(body = {}, createdBy = null) {
 }
 
 async function allocateSlipOnClient(client) {
+  // Live PC may have issued higher slips offline; catch counter up first.
+  await syncCounterFromLive((sql, params) => client.query(sql, params));
   const slipRes = await client.query('SELECT next_slip_number() AS slip');
   const slip = slipRes.rows[0]?.slip;
   if (!slip) throw new Error('Failed to allocate slip number');
@@ -729,6 +796,8 @@ module.exports = {
   MIN_GAP_MS,
   ensureSchema,
   getCounterHint,
+  syncCounterFromLive,
+  getLiveMaxSlipNumeric,
   planReservations,
   listReservations,
   listHeldWithNeighbors,

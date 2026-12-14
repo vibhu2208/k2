@@ -16,7 +16,7 @@ const pdfLimiter = rateLimit({
 
 const generatePhotoLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: Number(process.env.GENERATE_PHOTO_RATE_LIMIT_PER_MIN) || 40,
+  max: Number(process.env.GENERATE_PHOTO_RATE_LIMIT_PER_MIN) || 180,
   standardHeaders: true,
   legacyHeaders: false,
   message: { ok: false, error: 'Too many image generation requests — slow down' },
@@ -246,6 +246,12 @@ function publicGeneratePhotoError(message) {
   if (/GEMINI_API_KEY/i.test(raw)) return 'Image generation is not configured';
   if (/S3 not configured/i.test(raw)) return 'Photo storage is not configured';
   if (/free tier|Enable billing/i.test(raw)) return 'Image generation quota exceeded';
+  if (/mflux-generate-kontext not found/i.test(raw)) {
+    return 'Local image editor is not installed';
+  }
+  if (/Local FLUX Kontext failed|Local FLUX Kontext timed out/i.test(raw)) {
+    return 'Local image edit failed — try again';
+  }
   return raw;
 }
 
@@ -258,9 +264,12 @@ router.post('/:id/generate-photo', requireRole('admin'), generatePhotoLimiter, a
       slot: result.slot,
       pass: result.pass,
       key: result.key,
+      provider: result.provider,
     });
   } catch (err) {
-    const status = /Gemini image edit failed|timed out/.test(err.message) ? 502 : 400;
+    const status = /Gemini image edit failed|Local FLUX Kontext|timed out/i.test(err.message)
+      ? 502
+      : 400;
     return res.status(status).json({ ok: false, error: publicGeneratePhotoError(err.message) });
   }
 });

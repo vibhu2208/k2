@@ -787,7 +787,7 @@ export default function BulkPhotoUpload() {
   async function createImagesForAll() {
     const trips = filteredRows.filter((row) => row?.id);
     if (!trips.length || bulkImagesBusy || busy || zipBusy || imageBusyId || pushBusy) return;
-    const cameraCalls = trips.length * 4;
+    const cameraCalls = trips.length * 6;
     const ok = window.confirm(
       `Create images for all ${trips.length} vehicle${trips.length === 1 ? '' : 's'} in this list?\n\n` +
         `Runs one trip at a time (up to ~${cameraCalls} camera jobs). This can take several minutes and uses the image API quota.`,

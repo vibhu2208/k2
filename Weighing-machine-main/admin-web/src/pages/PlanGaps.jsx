@@ -14,14 +14,47 @@ function toDatetimeLocal(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function defaultWindowBounds(count) {
+  const n = Math.max(1, Math.min(Number(count) || 1, 50));
+  const start = new Date();
+  start.setDate(start.getDate() + 1);
+  start.setHours(9, 0, 0, 0);
+  const end = new Date(start.getTime() + Math.max(0, n - 1) * 60 * 60 * 1000);
+  return { start: toDatetimeLocal(start), end: toDatetimeLocal(end) };
+}
+
 function defaultSlotTimes(count) {
-  const base = new Date();
-  base.setDate(base.getDate() + 1);
-  base.setHours(9, 0, 0, 0);
-  return Array.from({ length: count }, (_, i) => {
-    const d = new Date(base.getTime() + i * 60 * 60 * 1000);
+  const { start, end } = defaultWindowBounds(count);
+  return splitTimesEvenly(start, end, count);
+}
+
+/** First trip at start, last at end; remaining trips spaced evenly between. */
+function splitTimesEvenly(startLocal, endLocal, count) {
+  const n = Math.max(1, Math.min(Number(count) || 1, 50));
+  const start = new Date(startLocal);
+  const end = new Date(endLocal);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    throw new Error('Start and end times must be valid');
+  }
+  if (end.getTime() < start.getTime()) {
+    throw new Error('End time must be after start time');
+  }
+  if (n === 1) return [toDatetimeLocal(start)];
+  const span = end.getTime() - start.getTime();
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(start.getTime() + (span * i) / (n - 1));
     return toDatetimeLocal(d);
   });
+}
+
+function formatDurationMs(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  const totalMin = Math.round(ms / 60000);
+  const hours = Math.floor(totalMin / 60);
+  const minutes = totalMin % 60;
+  if (hours <= 0) return `${minutes} min`;
+  if (minutes === 0) return `${hours}h`;
+  return `${hours}h ${minutes}m`;
 }
 
 function fireAtIso(plannedAt) {
@@ -50,6 +83,8 @@ function statusLabel(status, conflict) {
 
 export default function PlanGaps() {
   const [tripCount, setTripCount] = useState(3);
+  const [windowStart, setWindowStart] = useState(() => defaultWindowBounds(3).start);
+  const [windowEnd, setWindowEnd] = useState(() => defaultWindowBounds(3).end);
   const [times, setTimes] = useState(() => defaultSlotTimes(3));
   const [note, setNote] = useState('');
   const [hint, setHint] = useState(null);
@@ -67,6 +102,16 @@ export default function PlanGaps() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+
+  const nTrips = Math.max(1, Math.min(Number(tripCount) || 1, 50));
+  const windowSpanMs = (() => {
+    const start = new Date(windowStart);
+    const end = new Date(windowEnd);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null;
+    return end.getTime() - start.getTime();
+  })();
+  const gapBetweenMs =
+    windowSpanMs != null && nTrips > 1 ? windowSpanMs / (nTrips - 1) : null;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -120,6 +165,35 @@ export default function PlanGaps() {
     setTimes((prev) => prev.map((t, i) => (i === index ? value : t)));
   }
 
+  function applyEqualSplit() {
+    setError('');
+    setMessage('');
+    try {
+      const next = splitTimesEvenly(windowStart, windowEnd, tripCount);
+      if (next.length > 1) {
+        const startMs = new Date(next[0]).getTime();
+        const endMs = new Date(next[next.length - 1]).getTime();
+        const gap = (endMs - startMs) / (next.length - 1);
+        if (gap <= 60 * 1000) {
+          throw new Error(
+            'Equal split needs more than 1 minute between trips. Widen the start/end window or reduce trip count.',
+          );
+        }
+      }
+      setTimes(next);
+      setMessage(
+        `Split ${next.length} trip${next.length === 1 ? '' : 's'} evenly from ${fmtDate(
+          new Date(windowStart).toISOString(),
+        )} to ${fmtDate(new Date(windowEnd).toISOString())}` +
+          (gapBetweenMs != null && next.length > 1
+            ? ` (~${formatDurationMs(gapBetweenMs)} apart). Review times below, then schedule.`
+            : '. Review the time below, then schedule.'),
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   function validateLocalGaps(timeValues) {
     const parsed = timeValues.map((t, i) => {
       const d = new Date(t);
@@ -164,6 +238,9 @@ export default function PlanGaps() {
       setMessage(msg);
       setNote('');
       setTripCount(3);
+      const bounds = defaultWindowBounds(3);
+      setWindowStart(bounds.start);
+      setWindowEnd(bounds.end);
       setTimes(defaultSlotTimes(3));
       await load();
     } catch (err) {
@@ -266,10 +343,53 @@ export default function PlanGaps() {
             <label className="text-xs text-slate-400">Batch note (optional)</label>
             <input
               className="field-input mt-1"
-              placeholder="e.g. DCC evening backlog"
+              placeholder="e.g. MKG evening backlog"
               value={note}
               onChange={(e) => setNote(e.target.value)}
             />
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-700/80 bg-slate-950/40 p-3 space-y-3">
+          <div>
+            <p className="text-sm font-medium text-slate-200">Equal time split</p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Set how many trips, then a start and end time. Times are split evenly across the
+              window (first at start, last at end). You can still edit each trip after splitting.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs text-slate-400">Window start *</label>
+              <input
+                type="datetime-local"
+                className="field-input mt-1"
+                value={windowStart}
+                onChange={(e) => setWindowStart(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="text-xs text-slate-400">Window end *</label>
+              <input
+                type="datetime-local"
+                className="field-input mt-1"
+                value={windowEnd}
+                onChange={(e) => setWindowEnd(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className="btn-ghost text-xs" onClick={applyEqualSplit}>
+              Split {nTrips} trip{nTrips === 1 ? '' : 's'} evenly
+            </button>
+            {nTrips > 1 && gapBetweenMs != null && gapBetweenMs > 0 && (
+              <span className="text-xs text-slate-500">
+                ~{formatDurationMs(gapBetweenMs)} between each trip
+                {gapBetweenMs <= 60 * 1000 ? (
+                  <span className="text-amber-400"> (must be more than 1 minute)</span>
+                ) : null}
+              </span>
+            )}
           </div>
         </div>
 
