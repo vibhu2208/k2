@@ -1483,37 +1483,40 @@ async function mirrorPhotoContentFromAdminKeys(slip, updates, siteId = getSiteId
 
 async function forceMirrorPhotoKeys(queryFn, trip, updates, siteId = getSiteId()) {
   if (!trip?.slip_number || !updates || !Object.keys(updates).length) return;
+  const { siteIdAliases } = require('../siteId');
   const cols = Object.keys(updates);
   const sets = cols.map((col, i) => `${col} = $${i + 3}`);
   sets.push('updated_at = now()');
   await queryFn(
     `UPDATE transactions_mirror
      SET ${sets.join(', ')}
-     WHERE site_id = $1 AND UPPER(slip_number) = UPPER($2)`,
-    [siteId, trip.slip_number, ...cols.map((col) => updates[col])],
+     WHERE site_id = ANY($1::text[]) AND UPPER(slip_number) = UPPER($2)`,
+    [siteIdAliases(siteId), trip.slip_number, ...cols.map((col) => updates[col])],
   );
 }
 
-async function attachPhotos(queryFn, id, photoS3Keys = []) {
-  const row = await getRemoteTrip(queryFn, id);
-  if (!row) throw new Error('Remote trip not found');
-
-  const { assertPhotoKeyForSlip } = require('../security/s3Keys');
-  const updates = {};
-  for (const item of photoS3Keys) {
-    const slot = Number(item.slot);
-    const key = item.key || item.s3Key;
-    const pass = item.pass === 'arrival' ? 'arrival' : 'departure';
-    if (!key || !Number.isFinite(slot) || slot < 1 || slot > 3) continue;
-    updates[`${pass}_photo_${slot}`] = assertPhotoKeyForSlip(key, row.slip_number);
+function normalizePhotoSlotList(items = []) {
+  const out = [];
+  const seen = new Set();
+  for (const item of items || []) {
+    const slot = Number(item?.slot);
+    const pass = item?.pass === 'arrival' ? 'arrival' : 'departure';
+    if (!Number.isFinite(slot) || slot < 1 || slot > 3) continue;
+    const col = `${pass}_photo_${slot}`;
+    if (seen.has(col)) continue;
+    seen.add(col);
+    out.push({ pass, slot, col });
   }
+  return out;
+}
 
+async function applyRemotePhotoColumnUpdates(queryFn, id, row, updates) {
   if (!Object.keys(updates).length) {
     return row;
   }
 
-  // If PC already imported the trip before photos were attached, re-queue so
-  // RemoteTripSync can download the new S3 keys onto the local ticket.
+  // If PC already imported the trip before photos changed, re-queue so
+  // RemoteTripSync can apply the new keys (or clears) onto the local ticket.
   // Held tickets stay hidden until Push/Sync (or legacy close-time release).
   const heldFromSync = isHeldFromSync(row);
   if (row.synced_to_local && !heldFromSync) {
@@ -1521,7 +1524,6 @@ async function attachPhotos(queryFn, id, photoS3Keys = []) {
   }
 
   const cols = Object.keys(updates);
-  // Re-queue photo download even if trip data already imported locally.
   const sets = [
     ...cols.map((c, i) => `${c} = $${i + 2}`),
     ...(!heldFromSync ? ['synced_to_local = false'] : []),
@@ -1560,6 +1562,40 @@ async function attachPhotos(queryFn, id, photoS3Keys = []) {
     }
   }
   return trip;
+}
+
+async function attachPhotos(queryFn, id, photoS3Keys = []) {
+  const row = await getRemoteTrip(queryFn, id);
+  if (!row) throw new Error('Remote trip not found');
+
+  const { assertPhotoKeyForSlip } = require('../security/s3Keys');
+  const updates = {};
+  for (const item of photoS3Keys) {
+    const slot = Number(item.slot);
+    const key = item.key || item.s3Key;
+    const pass = item.pass === 'arrival' ? 'arrival' : 'departure';
+    if (!key || !Number.isFinite(slot) || slot < 1 || slot > 3) continue;
+    updates[`${pass}_photo_${slot}`] = assertPhotoKeyForSlip(key, row.slip_number);
+  }
+
+  return applyRemotePhotoColumnUpdates(queryFn, id, row, updates);
+}
+
+/**
+ * Clear individual camera slots on a remote trip (and mirror).
+ * Re-queues PC sync when the trip was already imported (unless held).
+ */
+async function clearPhotos(queryFn, id, clearList = []) {
+  const row = await getRemoteTrip(queryFn, id);
+  if (!row) throw new Error('Remote trip not found');
+
+  const updates = {};
+  for (const { col } of normalizePhotoSlotList(clearList)) {
+    if (!row[col]) continue;
+    updates[col] = null;
+  }
+
+  return applyRemotePhotoColumnUpdates(queryFn, id, row, updates);
 }
 
 /**
@@ -1914,6 +1950,8 @@ module.exports = {
   listRemoteTrips,
   getRemoteTrip,
   attachPhotos,
+  clearPhotos,
+  normalizePhotoSlotList,
   resyncRemoteTrip,
   pushRemoteTrips,
   cancelRemoteTrip,

@@ -109,7 +109,25 @@ function cleanupOldSlipFilesAfterRename(oldSlip, newSlip, reportPath) {
   removeOldSlipFiles(oldSlip, keep);
 }
 
-function requireClosedReport(txn) {
+function isClearPhotosOnly(data = {}) {
+  if (!Array.isArray(data.clearPhotos) || !data.clearPhotos.length) return false;
+  const identity = new Set([
+    'slipNumber',
+    'slip_number',
+    'clearPhotos',
+    'remote',
+    'transactionId',
+  ]);
+  for (const [key, value] of Object.entries(data || {})) {
+    if (identity.has(key)) continue;
+    if (value == null || value === '') continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    return false;
+  }
+  return true;
+}
+
+function requireClosedReport(txn, options = {}) {
   if (!txn) {
     throw new Error('Report not found for that slip number');
   }
@@ -117,6 +135,7 @@ function requireClosedReport(txn) {
     throw new Error('This report has already been deleted');
   }
   if (txn.ticket_status !== TICKET_STATUS.CLOSED && !isClosedTrip(txn)) {
+    if (options.allowOpen) return txn;
     throw new Error('Only closed ticket reports can be edited or deleted');
   }
   return txn;
@@ -160,9 +179,13 @@ async function performClosedReportUpdate(data = {}) {
     data.tare_weight == null &&
     data.truck_number == null &&
     data.truckNumber == null;
-  const txn = newSlipOnly && found && String(found.ticket_status || '').toUpperCase() !== 'DELETED'
-    ? found
-    : requireClosedReport(found);
+  const txn =
+    newSlipOnly && found && String(found.ticket_status || '').toUpperCase() !== 'DELETED'
+      ? found
+      : requireClosedReport(found, {
+          // Open tickets may only be touched by clearPhotos-only payloads.
+          allowOpen: isClearPhotosOnly(data),
+        });
 
   const vehicleType = resolveVehicleType(
     { vehicle_type: txn.vehicle?.vehicle_type || txn.vehicle_type },
@@ -349,6 +372,26 @@ async function performClosedReportUpdate(data = {}) {
     }
   }
 
+  if (Array.isArray(data.clearPhotos) && data.clearPhotos.length) {
+    let snapshots = updates.camera_snapshots ?? txn.camera_snapshots;
+    for (const item of data.clearPhotos) {
+      const slot = Number(item?.slot);
+      const pass = item?.pass === 'arrival' ? 'arrival' : 'departure';
+      if (!Number.isFinite(slot) || slot < 1 || slot > 3) continue;
+      const col = `${pass}_photo_${slot}`;
+      updates[col] = null;
+      const workingRow = { ...txn, ...updates, camera_snapshots: snapshots };
+      const remaining = existingPassSnapshots(workingRow, vehicleType, pass).filter(
+        (snap) => cameraSlotFromId(snap.id) !== slot,
+      );
+      snapshots = setPassSnapshots(snapshots, vehicleType, pass, remaining);
+      updates.camera_snapshots = snapshots;
+      if (slot !== 1) continue;
+      if (pass === 'departure') updates.image_path = null;
+      else if (!isHywa(vehicleType)) updates.tare_image_path = null;
+    }
+  }
+
   const newSlip = requestedNewSlipNumber(data, txn.slip_number);
   if (!Object.keys(updates).length && !newSlip) throw new Error('No changes to save');
 
@@ -361,14 +404,19 @@ async function performClosedReportUpdate(data = {}) {
     renamed = applySlipRename(txn, newSlip);
   }
 
-  const regen = await ReportService.regenerateTripPDF(txn.id);
-  if (!regen.ok) {
-    if (renamed) TransactionService.updateSlipNumber(txn.id, renamed.oldSlip);
-    throw new Error(regen.error || 'Report regeneration failed');
-  }
-
-  if (renamed) {
-    cleanupOldSlipFilesAfterRename(renamed.oldSlip, renamed.newSlip, regen.path);
+  const openTicket =
+    String(txn.ticket_status || '').toUpperCase() === TICKET_STATUS.OPEN && !isClosedTrip(txn);
+  let reportPath = null;
+  if (!openTicket) {
+    const regen = await ReportService.regenerateTripPDF(txn.id);
+    if (!regen.ok) {
+      if (renamed) TransactionService.updateSlipNumber(txn.id, renamed.oldSlip);
+      throw new Error(regen.error || 'Report regeneration failed');
+    }
+    reportPath = regen.path;
+    if (renamed) {
+      cleanupOldSlipFilesAfterRename(renamed.oldSlip, renamed.newSlip, regen.path);
+    }
   }
 
   const updated = TransactionService.getById(txn.id);
@@ -384,7 +432,7 @@ async function performClosedReportUpdate(data = {}) {
   return {
     ok: true,
     transaction: toPublicTransaction(updated),
-    reportPath: regen.path,
+    reportPath,
     slip_number: updated.slip_number,
     oldSlipNumber: renamed?.oldSlip || null,
     newSlipNumber: renamed?.newSlip || null,

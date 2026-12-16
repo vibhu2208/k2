@@ -442,6 +442,59 @@ router.post('/:slip/close', requireRole('admin'), (req, res) =>
   queueReportChange(req, res, { close: true }),
 );
 
+router.post('/:slip/clear-photo', requireRole('admin'), async (req, res) => {
+  try {
+    const siteId = getSiteId();
+    const aliases = siteIdAliases(siteId);
+    const slip = String(req.params.slip || '').trim();
+    if (!slip) return res.status(400).json({ ok: false, error: 'Slip is required' });
+
+    const pass = req.body?.pass === 'arrival' ? 'arrival' : 'departure';
+    const slot = Number(req.body?.slot);
+    if (!Number.isFinite(slot) || slot < 1 || slot > 3) {
+      return res.status(400).json({ ok: false, error: 'Invalid photo slot — use 1, 2, or 3' });
+    }
+    const col = `${pass}_photo_${slot}`;
+
+    const updated = await query(
+      `UPDATE transactions_mirror
+       SET ${col} = NULL, updated_at = now()
+       WHERE site_id = ANY($1::text[]) AND UPPER(slip_number) = UPPER($2)`,
+      [aliases, slip],
+    );
+    if (!updated.rowCount) {
+      return res.status(404).json({ ok: false, error: 'Report not found in mirror — refresh and try again' });
+    }
+
+    try {
+      const { clearPhotos } = require('../services/remoteTripService');
+      const rt = await query(
+        `SELECT id FROM remote_trips WHERE UPPER(slip_number) = UPPER($1) LIMIT 1`,
+        [slip],
+      );
+      if (rt.rows[0]) {
+        await clearPhotos(query, rt.rows[0].id, [{ pass, slot }]);
+      }
+    } catch (err) {
+      console.warn('[reports] remote trip photo clear failed', err.message);
+    }
+
+    const cmd = await createCommand({
+      type: 'edit_report',
+      payload: {
+        slipNumber: slip,
+        slip_number: slip,
+        clearPhotos: [{ pass, slot }],
+      },
+      createdBy: req.user?.email,
+    });
+
+    return res.json({ ok: true, command: cmd, slip_number: slip, pass, slot });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 router.post('/:slip/delete', requireRole('admin'), async (req, res) => {
   try {
     const slip = String(req.params.slip || '').trim();

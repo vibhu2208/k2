@@ -159,6 +159,13 @@ export const api = {
     });
   },
 
+  clearReportPhoto(slip, { pass, slot }) {
+    return request(`/reports/${encodeURIComponent(slip)}/clear-photo`, {
+      method: 'POST',
+      body: JSON.stringify({ pass, slot }),
+    });
+  },
+
   deleteReport(slip) {
     return request(`/reports/${encodeURIComponent(slip)}/delete`, {
       method: 'POST',
@@ -344,6 +351,13 @@ export const api = {
     return request(`/remote-trips/${encodeURIComponent(id)}/photos`, {
       method: 'PATCH',
       body: JSON.stringify({ photoS3Keys }),
+    });
+  },
+
+  clearRemoteTripPhotos(id, clearPhotos) {
+    return request(`/remote-trips/${encodeURIComponent(id)}/photos`, {
+      method: 'PATCH',
+      body: JSON.stringify({ clearPhotos }),
     });
   },
 

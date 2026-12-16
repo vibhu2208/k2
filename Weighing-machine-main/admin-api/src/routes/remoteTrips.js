@@ -36,6 +36,8 @@ const {
   listRemoteTrips,
   getRemoteTrip,
   attachPhotos,
+  clearPhotos,
+  normalizePhotoSlotList,
   resyncRemoteTrip,
   pushRemoteTrips,
   cancelRemoteTrip,
@@ -276,8 +278,47 @@ router.post('/:id/generate-photo', requireRole('admin'), generatePhotoLimiter, a
 
 router.patch('/:id/photos', async (req, res) => {
   try {
-    const trip = await attachPhotos(query, req.params.id, req.body?.photoS3Keys || []);
-    return res.json({ ok: true, trip });
+    const clearList = normalizePhotoSlotList(req.body?.clearPhotos || []);
+    const photoS3Keys = Array.isArray(req.body?.photoS3Keys) ? req.body.photoS3Keys : [];
+    if (!clearList.length && !photoS3Keys.length) {
+      return res.status(400).json({ ok: false, error: 'Provide photoS3Keys and/or clearPhotos' });
+    }
+
+    let trip = null;
+    if (clearList.length) {
+      trip = await clearPhotos(query, req.params.id, clearList);
+    }
+    if (photoS3Keys.length) {
+      trip = await attachPhotos(query, req.params.id, photoS3Keys);
+    }
+    if (!trip) {
+      trip = await getRemoteTrip(query, req.params.id);
+      if (!trip) {
+        return res.status(404).json({ ok: false, error: 'Remote trip not found' });
+      }
+    }
+
+    let localEditQueued = false;
+    // Queue PC edit so local camera files clear (open tickets allowed for
+    // clearPhotos-only payloads in AdminReportService).
+    if (clearList.length && trip.slip_number) {
+      await createCommand({
+        type: 'edit_report',
+        payload: {
+          slipNumber: trip.slip_number,
+          slip_number: trip.slip_number,
+          clearPhotos: clearList.map(({ pass, slot }) => ({ pass, slot })),
+        },
+        createdBy: req.user?.email,
+      });
+      localEditQueued = true;
+    }
+
+    return res.json({
+      ok: true,
+      trip: await attachTripMedia(trip),
+      localEditQueued,
+    });
   } catch (err) {
     return res.status(400).json({ ok: false, error: err.message });
   }

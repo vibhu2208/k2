@@ -8,6 +8,7 @@ import CreateTripImagesButton, {
   createTripImages,
 } from '../components/CreateTripImagesButton.jsx';
 import RemoveRemoteTripButton from '../components/RemoveRemoteTripButton.jsx';
+import RemovePhotoButton from '../components/RemovePhotoButton.jsx';
 import {
   fmtDate,
   fmtKg,
@@ -39,6 +40,7 @@ import {
   parseVehiclePhotoName,
   photoMappingLabel,
   slotCode,
+  tripPhotoFilled,
   tripPhotoUrl,
   vehicleLast4,
 } from '../lib/bulkVehiclePhotos.js';
@@ -247,6 +249,7 @@ export default function BulkPhotoUpload() {
   const [draftMapping, setDraftMapping] = useState(loadPhotoMapping);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [pushBusy, setPushBusy] = useState(false);
+  const [removingPhotoKey, setRemovingPhotoKey] = useState('');
   const listReturnTo = bulkPhotosListPath(filters);
 
   function updateFilters(patch) {
@@ -504,6 +507,39 @@ export default function BulkPhotoUpload() {
       setOverrides((prev) => ({ ...prev, [id]: trip.id }));
     } catch (err) {
       setError(err.message);
+    }
+  }
+
+  async function removeTripPhoto(trip, slot, incoming) {
+    const photoKey = `${trip.id}:${slot.pass}:${slot.slot}`;
+    if (incoming?.fileId) {
+      removeFile(incoming.fileId);
+      setMessage(`Cleared staged ${slot.code.toUpperCase()} for ${trip.slip_number}.`);
+      return;
+    }
+    if (!tripPhotoFilled(trip, slot.pass, slot.slot)) return;
+
+    setRemovingPhotoKey(photoKey);
+    setError('');
+    setMessage('');
+    try {
+      await api.clearRemoteTripPhotos(trip.id, [{ pass: slot.pass, slot: slot.slot }]);
+      setRows((prev) =>
+        prev.map((row) =>
+          row.id === trip.id
+            ? {
+                ...row,
+                [`${slot.pass}_photo_${slot.slot}`]: null,
+                [`${slot.pass}_photo_${slot.slot}_url`]: null,
+              }
+            : row,
+        ),
+      );
+      setMessage(`Removed ${slot.code.toUpperCase()} from ${trip.slip_number}.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRemovingPhotoKey('');
     }
   }
 
@@ -1244,6 +1280,7 @@ export default function BulkPhotoUpload() {
                         const incoming = incomingByTrip.get(`${row.id}:${slot.pass}:${slot.slot}`);
                         const local = incoming && fileById.get(incoming.fileId);
                         const url = local?.preview || tripPhotoUrl(row, slot.pass, slot.slot);
+                        const photoKey = `${row.id}:${slot.pass}:${slot.slot}`;
                         return (
                           <div key={slot.code} className="text-left">
                             <div className="text-[10px] text-slate-500 mb-0.5 flex items-center gap-1">
@@ -1255,29 +1292,42 @@ export default function BulkPhotoUpload() {
                               ) : null}
                             </div>
                             {url ? (
-                              <button
-                                type="button"
-                                className="block"
-                                onClick={() =>
-                                  setLightbox({
-                                    url,
-                                    label: `${row.slip_number} ${slot.code.toUpperCase()}`,
-                                  })
-                                }
-                              >
-                                <img
-                                  src={url}
-                                  alt=""
-                                  className="h-16 w-[4.5rem] rounded object-cover bg-slate-800 border border-slate-700"
+                              <div>
+                                <button
+                                  type="button"
+                                  className="block"
+                                  onClick={() =>
+                                    setLightbox({
+                                      url,
+                                      label: `${row.slip_number} ${slot.code.toUpperCase()}`,
+                                    })
+                                  }
+                                >
+                                  <img
+                                    src={url}
+                                    alt=""
+                                    className="h-16 w-[4.5rem] rounded object-cover bg-slate-800 border border-slate-700"
+                                  />
+                                </button>
+                                <RemovePhotoButton
+                                  disabled={
+                                    busy ||
+                                    pushBusy ||
+                                    bulkImagesBusy ||
+                                    Boolean(imageBusyId) ||
+                                    Boolean(removingPhotoKey)
+                                  }
+                                  busy={removingPhotoKey === photoKey}
+                                  onConfirm={() => removeTripPhoto(row, slot, incoming)}
                                 />
-                              </button>
+                              </div>
                             ) : (
                               <div className="flex flex-col items-center gap-1">
                                 <div className="h-16 w-[4.5rem] rounded bg-slate-800/80 border border-dashed border-slate-700" />
                                 <button
                                   type="button"
                                   className="text-[10px] text-brand-300 hover:text-brand-200 whitespace-nowrap"
-                                  disabled={busy}
+                                  disabled={busy || Boolean(removingPhotoKey)}
                                   onClick={() => addBlankPhotoForSlot(row, slot)}
                                 >
                                   Use blank

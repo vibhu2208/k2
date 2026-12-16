@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { editBackLabel, editBackPath } from '../lib/reportsListState.js';
 import { api } from '../api/client.js';
 import { fmtDate, fmtKg, toDatetimeLocalValue } from '../lib/format.js';
+import RemovePhotoButton from '../components/RemovePhotoButton.jsx';
 import blankPhotoUrl from '../assets/blank-photo.png';
 
 const PHOTO_SLOTS = [1, 2, 3];
@@ -34,8 +35,11 @@ function PhotoSlot({
   previewUrl,
   onFileChange,
   onUseBlankImage,
+  onRemove,
+  removing,
   disabled,
 }) {
+  const hasImage = Boolean(previewUrl || existingUrl);
   return (
     <div>
       <label className="text-xs text-slate-500">{title}</label>
@@ -65,6 +69,13 @@ function PhotoSlot({
           </div>
         )}
       </div>
+      {hasImage ? (
+        <RemovePhotoButton
+          disabled={disabled}
+          busy={removing}
+          onConfirm={() => onRemove(pass, slot)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -90,6 +101,7 @@ export default function ReportEdit() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [removingPhotoKey, setRemovingPhotoKey] = useState('');
   const isOpen = String(report?.ticket_status || '').toUpperCase() === 'OPEN';
 
   useEffect(() => {
@@ -162,6 +174,47 @@ export default function ReportEdit() {
       onPhotoFileChange(pass, slot, file);
     } catch (err) {
       setError(err.message);
+    }
+  }
+
+  async function onRemovePhoto(pass, slot) {
+    const key = photoKey(pass, slot);
+    const hasPending = Boolean(photos[key] || previews[key]);
+    const columnPrefix = pass === 'arrival' ? 'arrival_photo' : 'departure_photo';
+    const hasExisting = Boolean(report?.[`${columnPrefix}_${slot}`] || report?.[`${columnPrefix}_${slot}_url`]);
+
+    // Pending local pick — just discard the selection.
+    if (hasPending && !hasExisting) {
+      onPhotoFileChange(pass, slot, null);
+      setMessage(`Cleared pending ${pass} camera ${slot} selection.`);
+      return;
+    }
+    if (hasPending) {
+      onPhotoFileChange(pass, slot, null);
+    }
+    if (!hasExisting) return;
+
+    setRemovingPhotoKey(key);
+    setError('');
+    setMessage('');
+    try {
+      const result = await api.clearReportPhoto(slip, { pass, slot });
+      setReport((prev) =>
+        prev
+          ? {
+              ...prev,
+              [`${columnPrefix}_${slot}`]: null,
+              [`${columnPrefix}_${slot}_url`]: null,
+            }
+          : prev,
+      );
+      setMessage(
+        `Removed ${pass} camera ${slot}. Queued for weighbridge PC (command ${result.command?.id?.slice(0, 8)}…).`,
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRemovingPhotoKey('');
     }
   }
 
@@ -534,7 +587,9 @@ export default function ReportEdit() {
                     previewUrl={previews[photoKey(pass, slot)]}
                     onFileChange={onPhotoFileChange}
                     onUseBlankImage={onUseBlankImage}
-                    disabled={saving}
+                    onRemove={onRemovePhoto}
+                    removing={removingPhotoKey === photoKey(pass, slot)}
+                    disabled={saving || Boolean(removingPhotoKey)}
                   />
                 ))}
               </div>
