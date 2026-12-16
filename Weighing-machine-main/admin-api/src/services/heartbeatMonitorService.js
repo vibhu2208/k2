@@ -1,15 +1,32 @@
 'use strict';
 
-const nodemailer = require('nodemailer');
 const { query, getSiteId } = require('../db');
 
 const DEFAULT_ALERT_TO = 'weighbridge.gurgaon@gmail.com';
 
 let timer = null;
 let transport = null;
+let nodemailer = null;
+let checkInFlight = false;
 /** True once a "heartbeat lost" mail was sent for the current outage. */
 let alertSent = false;
 let outageStartedAt = null;
+
+function loadNodemailer() {
+  if (nodemailer) return nodemailer;
+  try {
+    // Lazy load so a missing optional install never crashes the whole API.
+    // eslint-disable-next-line global-require
+    nodemailer = require('nodemailer');
+    return nodemailer;
+  } catch (err) {
+    if (err && err.code === 'MODULE_NOT_FOUND') {
+      console.warn('[heartbeat] nodemailer not installed — heartbeat alert mail disabled');
+      return null;
+    }
+    throw err;
+  }
+}
 
 function envInt(key, fallback) {
   const n = parseInt(process.env[key] || '', 10);
@@ -34,7 +51,9 @@ function getConfig() {
 
 function getTransport(cfg) {
   if (!transport) {
-    transport = nodemailer.createTransport({
+    const mailer = loadNodemailer();
+    if (!mailer) throw new Error('nodemailer is not installed');
+    transport = mailer.createTransport({
       host: cfg.host,
       port: cfg.port,
       secure: cfg.secure,
@@ -61,62 +80,69 @@ async function sendMail(cfg, subject, text) {
  * once when it is older than the threshold; mail again when it recovers.
  */
 async function checkHeartbeat() {
-  const cfg = getConfig();
-  const siteId = getSiteId();
-  const res = await query('SELECT id, name, last_seen_at FROM sites WHERE id = $1', [siteId]);
-  const site = res.rows[0];
-  if (!site || !site.last_seen_at) return { skipped: 'no_heartbeat_yet' };
+  if (checkInFlight) return { skipped: 'in_flight' };
+  checkInFlight = true;
+  try {
+    const cfg = getConfig();
+    const siteId = getSiteId();
+    const res = await query('SELECT id, name, last_seen_at FROM sites WHERE id = $1', [siteId]);
+    const site = res.rows[0];
+    if (!site || !site.last_seen_at) return { skipped: 'no_heartbeat_yet' };
 
-  const lastSeen = new Date(site.last_seen_at);
-  const ageMin = (Date.now() - lastSeen.getTime()) / 60000;
-  const label = site.name || site.id;
+    const lastSeen = new Date(site.last_seen_at);
+    const ageMin = (Date.now() - lastSeen.getTime()) / 60000;
+    const label = site.name || site.id;
 
-  if (ageMin > cfg.staleMinutes) {
-    if (alertSent) return { stale: true, alreadyAlerted: true };
-    const mins = Math.floor(ageMin);
-    await sendMail(
-      cfg,
-      `[Weighbridge] ${label}: sync heartbeat lost for ${mins} min`,
-      [
-        `The weighbridge PC has not sent a sync heartbeat for more than ${cfg.staleMinutes} minutes.`,
-        '',
-        `Site: ${label} (${site.id})`,
-        `Last heartbeat: ${formatIst(lastSeen)} IST`,
-        `Silent for: ~${mins} minutes`,
-        '',
-        'Please check that the weighbridge PC is on, has internet, and the app is running.',
-      ].join('\n'),
-    );
-    alertSent = true;
-    outageStartedAt = lastSeen;
-    console.log(`[heartbeat] alert mailed to ${cfg.to} (silent ${mins} min)`);
-    return { stale: true, alerted: true };
+    if (ageMin > cfg.staleMinutes) {
+      if (alertSent) return { stale: true, alreadyAlerted: true };
+      const mins = Math.floor(ageMin);
+      await sendMail(
+        cfg,
+        `[Weighbridge] ${label}: sync heartbeat lost for ${mins} min`,
+        [
+          `The weighbridge PC has not sent a sync heartbeat for more than ${cfg.staleMinutes} minutes.`,
+          '',
+          `Site: ${label} (${site.id})`,
+          `Last heartbeat: ${formatIst(lastSeen)} IST`,
+          `Silent for: ~${mins} minutes`,
+          '',
+          'Please check that the weighbridge PC is on, has internet, and the app is running.',
+        ].join('\n'),
+      );
+      alertSent = true;
+      outageStartedAt = lastSeen;
+      console.log(`[heartbeat] alert mailed to ${cfg.to} (silent ${mins} min)`);
+      return { stale: true, alerted: true };
+    }
+
+    if (alertSent) {
+      await sendMail(
+        cfg,
+        `[Weighbridge] ${label}: sync heartbeat recovered`,
+        [
+          'The weighbridge PC is syncing again.',
+          '',
+          `Site: ${label} (${site.id})`,
+          `Last heartbeat: ${formatIst(lastSeen)} IST`,
+          outageStartedAt ? `Previous heartbeat before outage: ${formatIst(outageStartedAt)} IST` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+      alertSent = false;
+      outageStartedAt = null;
+      console.log(`[heartbeat] recovery mailed to ${cfg.to}`);
+      return { recovered: true };
+    }
+    return { ok: true };
+  } finally {
+    checkInFlight = false;
   }
-
-  if (alertSent) {
-    await sendMail(
-      cfg,
-      `[Weighbridge] ${label}: sync heartbeat recovered`,
-      [
-        'The weighbridge PC is syncing again.',
-        '',
-        `Site: ${label} (${site.id})`,
-        `Last heartbeat: ${formatIst(lastSeen)} IST`,
-        outageStartedAt ? `Previous heartbeat before outage: ${formatIst(outageStartedAt)} IST` : '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
-    );
-    alertSent = false;
-    outageStartedAt = null;
-    console.log(`[heartbeat] recovery mailed to ${cfg.to}`);
-    return { recovered: true };
-  }
-  return { ok: true };
 }
 
 function startHeartbeatMonitor() {
   if (timer) return false;
+  if (!loadNodemailer()) return false;
   const cfg = getConfig();
   if (!cfg.user || !cfg.pass) {
     console.warn(

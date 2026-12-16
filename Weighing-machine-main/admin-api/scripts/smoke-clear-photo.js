@@ -84,9 +84,10 @@ async function main() {
   );
 
   const cleared = await clearPhotos(query, trip.id, [{ pass: 'arrival', slot: 2 }]);
-  step(cleared.arrival_photo_2 == null, 'clearPhotos nulls arrival_photo_2');
+  step(cleared.cleared.includes('arrival_photo_2'), 'clearPhotos reports cleared col');
+  step(cleared.trip.arrival_photo_2 == null, 'clearPhotos nulls arrival_photo_2');
   step(
-    cleared.arrival_photo_1 === keys[0].key && cleared.departure_photo_1 === keys[2].key,
+    cleared.trip.arrival_photo_1 === keys[0].key && cleared.trip.departure_photo_1 === keys[2].key,
     'clearPhotos keeps other slots',
   );
 
@@ -106,7 +107,8 @@ async function main() {
   );
 
   const noop = await clearPhotos(query, trip.id, [{ pass: 'arrival', slot: 2 }]);
-  step(noop.arrival_photo_2 == null, 'second clear is idempotent');
+  step(noop.cleared.length === 0, 'second clear reports no-op');
+  step(noop.trip.arrival_photo_2 == null, 'second clear is idempotent');
 
   const reloaded = await getRemoteTrip(query, trip.id);
   step(reloaded.arrival_photo_2 == null, 'reload still shows cleared slot');

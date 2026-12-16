@@ -456,14 +456,36 @@ router.post('/:slip/clear-photo', requireRole('admin'), async (req, res) => {
     }
     const col = `${pass}_photo_${slot}`;
 
+    // Only touch rows that still have a key — avoids no-op PC command spam.
     const updated = await query(
       `UPDATE transactions_mirror
        SET ${col} = NULL, updated_at = now()
-       WHERE site_id = ANY($1::text[]) AND UPPER(slip_number) = UPPER($2)`,
+       WHERE site_id = ANY($1::text[])
+         AND UPPER(slip_number) = UPPER($2)
+         AND NULLIF(BTRIM(COALESCE(${col}, '')), '') IS NOT NULL
+       RETURNING slip_number`,
       [aliases, slip],
     );
     if (!updated.rowCount) {
-      return res.status(404).json({ ok: false, error: 'Report not found in mirror — refresh and try again' });
+      const exists = await query(
+        `SELECT 1 FROM transactions_mirror
+         WHERE site_id = ANY($1::text[]) AND UPPER(slip_number) = UPPER($2)
+         LIMIT 1`,
+        [aliases, slip],
+      );
+      if (!exists.rowCount) {
+        return res.status(404).json({
+          ok: false,
+          error: 'Report not found in mirror — refresh and try again',
+        });
+      }
+      return res.json({
+        ok: true,
+        alreadyCleared: true,
+        slip_number: slip,
+        pass,
+        slot,
+      });
     }
 
     try {

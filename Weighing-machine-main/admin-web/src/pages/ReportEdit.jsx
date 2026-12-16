@@ -209,7 +209,9 @@ export default function ReportEdit() {
           : prev,
       );
       setMessage(
-        `Removed ${pass} camera ${slot}. Queued for weighbridge PC (command ${result.command?.id?.slice(0, 8)}…).`,
+        result.alreadyCleared
+          ? `${pass} camera ${slot} was already empty.`
+          : `Removed ${pass} camera ${slot}. Queued for weighbridge PC (command ${result.command?.id?.slice(0, 8)}…).`,
       );
     } catch (err) {
       setError(err.message);

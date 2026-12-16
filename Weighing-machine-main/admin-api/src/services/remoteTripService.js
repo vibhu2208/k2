@@ -1536,21 +1536,34 @@ async function applyRemotePhotoColumnUpdates(queryFn, id, row, updates) {
   );
   const trip = res.rows[0];
   if (trip) {
-    try {
-      await upsertMirrorFromRemoteTrip(queryFn, trip);
-    } catch (err) {
-      console.warn('[remoteTrip] mirror upsert on photos failed', err.message);
-    }
-    // Force mirror DB keys + overwrite sites/mirror S3 objects so PC push cannot
-    // visually restore stale camera files via fixed sites/... keys.
-    try {
-      const photoOnly = Object.fromEntries(
-        Object.entries(updates).filter(([col]) => /^(arrival|departure)_photo_[1-3]$/.test(col)),
-      );
-      await forceMirrorPhotoKeys(queryFn, trip, photoOnly);
-      await mirrorPhotoContentFromAdminKeys(trip.slip_number, photoOnly);
-    } catch (err) {
-      console.warn('[remoteTrip] mirror photo force/copy failed', err.message);
+    const photoOnly = Object.fromEntries(
+      Object.entries(updates).filter(([col]) => /^(arrival|departure)_photo_[1-3]$/.test(col)),
+    );
+    const onlyClearing =
+      Object.keys(photoOnly).length > 0 && Object.values(photoOnly).every((v) => v == null);
+
+    // Clear-only: write nulls into mirror photo cols and stop. A full upsert would
+    // race weighbridge field pushes and COALESCE would not clear photo keys anyway.
+    if (onlyClearing) {
+      try {
+        await forceMirrorPhotoKeys(queryFn, trip, photoOnly);
+      } catch (err) {
+        console.warn('[remoteTrip] mirror photo clear failed', err.message);
+      }
+    } else {
+      try {
+        await upsertMirrorFromRemoteTrip(queryFn, trip);
+      } catch (err) {
+        console.warn('[remoteTrip] mirror upsert on photos failed', err.message);
+      }
+      // Force mirror DB keys + overwrite sites/mirror S3 objects so PC push cannot
+      // visually restore stale camera files via fixed sites/... keys.
+      try {
+        await forceMirrorPhotoKeys(queryFn, trip, photoOnly);
+        await mirrorPhotoContentFromAdminKeys(trip.slip_number, photoOnly);
+      } catch (err) {
+        console.warn('[remoteTrip] mirror photo force/copy failed', err.message);
+      }
     }
     if (!isHeldFromSync(trip)) {
       // Re-notify weighbridge (INSERT trigger already fired; photos often arrive after).
@@ -1584,18 +1597,25 @@ async function attachPhotos(queryFn, id, photoS3Keys = []) {
 /**
  * Clear individual camera slots on a remote trip (and mirror).
  * Re-queues PC sync when the trip was already imported (unless held).
+ * Returns { trip, cleared } so callers can skip no-op PC commands.
  */
 async function clearPhotos(queryFn, id, clearList = []) {
   const row = await getRemoteTrip(queryFn, id);
   if (!row) throw new Error('Remote trip not found');
 
+  const slots = normalizePhotoSlotList(clearList).slice(0, 6);
   const updates = {};
-  for (const { col } of normalizePhotoSlotList(clearList)) {
+  for (const { col } of slots) {
     if (!row[col]) continue;
     updates[col] = null;
   }
 
-  return applyRemotePhotoColumnUpdates(queryFn, id, row, updates);
+  const cleared = Object.keys(updates);
+  if (!cleared.length) {
+    return { trip: row, cleared };
+  }
+  const trip = await applyRemotePhotoColumnUpdates(queryFn, id, row, updates);
+  return { trip, cleared };
 }
 
 /**

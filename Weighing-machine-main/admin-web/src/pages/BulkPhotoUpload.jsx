@@ -523,7 +523,9 @@ export default function BulkPhotoUpload() {
     setError('');
     setMessage('');
     try {
-      await api.clearRemoteTripPhotos(trip.id, [{ pass: slot.pass, slot: slot.slot }]);
+      const result = await api.clearRemoteTripPhotos(trip.id, [
+        { pass: slot.pass, slot: slot.slot },
+      ]);
       setRows((prev) =>
         prev.map((row) =>
           row.id === trip.id
@@ -535,7 +537,12 @@ export default function BulkPhotoUpload() {
             : row,
         ),
       );
-      setMessage(`Removed ${slot.code.toUpperCase()} from ${trip.slip_number}.`);
+      const cleared = Array.isArray(result?.cleared) ? result.cleared : null;
+      setMessage(
+        cleared && cleared.length === 0
+          ? `${slot.code.toUpperCase()} on ${trip.slip_number} was already empty.`
+          : `Removed ${slot.code.toUpperCase()} from ${trip.slip_number}.`,
+      );
     } catch (err) {
       setError(err.message);
     } finally {

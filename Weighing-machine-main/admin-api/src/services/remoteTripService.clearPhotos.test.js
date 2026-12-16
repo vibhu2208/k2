@@ -78,9 +78,10 @@ test('clearPhotos nulls only requested slots and re-queues synced trips', async 
   };
   const { queryFn, store } = mockStore(row);
   const out = await clearPhotos(queryFn, 'rt-clear-1', [{ pass: 'arrival', slot: 2 }]);
-  assert.equal(out.arrival_photo_1, 'remote-trips/WB8801/a1.jpg');
-  assert.equal(out.arrival_photo_2, null);
-  assert.equal(out.departure_photo_1, 'remote-trips/WB8801/d1.jpg');
+  assert.deepEqual(out.cleared, ['arrival_photo_2']);
+  assert.equal(out.trip.arrival_photo_1, 'remote-trips/WB8801/a1.jpg');
+  assert.equal(out.trip.arrival_photo_2, null);
+  assert.equal(out.trip.departure_photo_1, 'remote-trips/WB8801/d1.jpg');
   assert.equal(store.get('rt-clear-1').synced_to_local, false);
 });
 
@@ -93,7 +94,8 @@ test('clearPhotos is a no-op when slot already empty', async () => {
   };
   const { queryFn, calls } = mockStore(row);
   const out = await clearPhotos(queryFn, 'rt-clear-2', [{ pass: 'arrival', slot: 1 }]);
-  assert.equal(out.arrival_photo_1, null);
+  assert.deepEqual(out.cleared, []);
+  assert.equal(out.trip.arrival_photo_1, null);
   assert.ok(!calls.some((c) => /UPDATE remote_trips SET/.test(c.sql)));
 });
 

@@ -29,6 +29,14 @@ const pushLimiter = rateLimit({
   legacyHeaders: false,
   message: { ok: false, error: 'Too many push/sync requests — slow down' },
 });
+
+const photosLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: Number(process.env.REMOTE_TRIP_PHOTOS_RATE_LIMIT_PER_MIN) || 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, error: 'Too many photo attach/clear requests — slow down' },
+});
 const {
   createRemoteTrip,
   updateRemoteTrip,
@@ -276,17 +284,22 @@ router.post('/:id/generate-photo', requireRole('admin'), generatePhotoLimiter, a
   }
 });
 
-router.patch('/:id/photos', async (req, res) => {
+router.patch('/:id/photos', photosLimiter, async (req, res) => {
   try {
-    const clearList = normalizePhotoSlotList(req.body?.clearPhotos || []);
-    const photoS3Keys = Array.isArray(req.body?.photoS3Keys) ? req.body.photoS3Keys : [];
+    const clearList = normalizePhotoSlotList(req.body?.clearPhotos || []).slice(0, 6);
+    const photoS3Keys = Array.isArray(req.body?.photoS3Keys)
+      ? req.body.photoS3Keys.slice(0, 6)
+      : [];
     if (!clearList.length && !photoS3Keys.length) {
       return res.status(400).json({ ok: false, error: 'Provide photoS3Keys and/or clearPhotos' });
     }
 
     let trip = null;
+    let clearedSlots = [];
     if (clearList.length) {
-      trip = await clearPhotos(query, req.params.id, clearList);
+      const result = await clearPhotos(query, req.params.id, clearList);
+      trip = result.trip;
+      clearedSlots = result.cleared || [];
     }
     if (photoS3Keys.length) {
       trip = await attachPhotos(query, req.params.id, photoS3Keys);
@@ -299,15 +312,17 @@ router.patch('/:id/photos', async (req, res) => {
     }
 
     let localEditQueued = false;
-    // Queue PC edit so local camera files clear (open tickets allowed for
-    // clearPhotos-only payloads in AdminReportService).
-    if (clearList.length && trip.slip_number) {
+    // Queue PC edit only when a slot actually changed (skip no-op clears).
+    if (clearedSlots.length && trip.slip_number) {
       await createCommand({
         type: 'edit_report',
         payload: {
           slipNumber: trip.slip_number,
           slip_number: trip.slip_number,
-          clearPhotos: clearList.map(({ pass, slot }) => ({ pass, slot })),
+          clearPhotos: clearedSlots.map((col) => {
+            const match = /^(arrival|departure)_photo_([1-3])$/.exec(col);
+            return { pass: match[1], slot: Number(match[2]) };
+          }),
         },
         createdBy: req.user?.email,
       });
@@ -318,6 +333,7 @@ router.patch('/:id/photos', async (req, res) => {
       ok: true,
       trip: await attachTripMedia(trip),
       localEditQueued,
+      cleared: clearedSlots,
     });
   } catch (err) {
     return res.status(400).json({ ok: false, error: err.message });
